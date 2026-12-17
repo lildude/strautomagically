@@ -24,6 +24,34 @@ start: build
 run:
 	air -c .air.toml
 
+# These use MONGODB_URI and MONGODB_DATABASE from .env. Set ATHLETE_ID to your Strava athlete ID.
+DBTOOL = go run ./cmd/dbtool
+
+get-auth-token:
+	@$(DBTOOL) get-token $(ATHLETE_ID)
+
+get-last-activity:
+	@$(DBTOOL) get-last-activity $(ATHLETE_ID)
+
+# Reads the token JSON from stdin, e.g. make set-auth-token < token.json
+set-auth-token:
+	@$(DBTOOL) set-token $(ATHLETE_ID)
+
+set-last-activity:
+	@$(DBTOOL) set-last-activity $(ATHLETE_ID) $(ACTIVITY_ID)
+
+reset-auth-token:
+	@$(DBTOOL) reset-token $(ATHLETE_ID)
+
+reset-last-activity:
+	@$(DBTOOL) reset-last-activity $(ATHLETE_ID)
+
+# Copies the token and last activity from Redis. Needs redis-cli and REDIS_URL.
+copy-from-redis:
+	@echo GET strava_auth_token | redis-cli -u ${REDIS_URL} --no-auth-warning | $(DBTOOL) set-token $(ATHLETE_ID)
+	@$(DBTOOL) set-last-activity $(ATHLETE_ID) \
+		"$$(echo GET strava_activity | redis-cli -u ${REDIS_URL} --no-auth-warning)"
+
 # Really not sure which of these get things working, but it should produce something like:
 # {
 #   "clientId": "...",

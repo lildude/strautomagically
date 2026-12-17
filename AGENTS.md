@@ -22,6 +22,7 @@ Write idiomatic Go. Follow [Effective Go](https://go.dev/doc/effective-go) and t
 
 ```
 cmd/strautomagically/main.go    — Entry point, route registration, server setup
+cmd/dbtool/main.go              — CLI to inspect, copy, and reset stored tokens (used by Makefile targets)
 internal/
 ├── database/                   — Azure DocumentDB (MongoDB) persistence
 ├── calendarevent/              — TrainerRoad ICS calendar fetch & parse

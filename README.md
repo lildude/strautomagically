@@ -78,7 +78,7 @@ Run `TEST_MONGODB_URI=mongodb://127.0.0.1:27017 make test` to include integratio
 2. Create an [Azure DocumentDB][documentdb] cluster with MongoDB version 8.0. In each database, create an `athletes` collection.
 3. Create an Azure Service Principal for RBAC for the deployment credentials. Follow [these][azure-sp] instructions. Set `MONGODB_URI` and `MONGODB_DATABASE` on **both** slots as deployment slot settings, with separate databases for staging and production. Use the DocumentDB connection string from Azure, not the local URI. Keep TLS enabled. The app disables retryable writes because DocumentDB does not support them.
 4. Deploy using your preferred method - either manually from the Azure Functions extension in VSCode or using the GitHub workflow by merging a PR into `main` or pushing directly to main.
-5. After cutover, open `/start` and authorize each athlete again before processing their webhooks. Existing Redis or Postgres records are not imported. Keep the old datastore and its settings for rollback; writes made to DocumentDB are not copied back.
+5. Before deploying, copy the token and last processed activity from Redis with `make copy-from-redis ATHLETE_ID=<your Strava athlete ID>`. This needs `redis-cli`, `REDIS_URL`, and the DocumentDB `MONGODB_URI` in `.env`. Alternatively, after deploying, open `/start` and authorize again. Use `make get-auth-token`, `make get-last-activity`, `make reset-auth-token` and `make reset-last-activity` to inspect or clear the stored values. Keep the old datastore and its settings for rollback; writes made to DocumentDB are not copied back.
 6. Go for a run.
 
 [klimat]: https://klimat.app/
