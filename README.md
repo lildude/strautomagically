@@ -17,7 +17,7 @@ If I spot a fork and find something I like that you've done, I will pinch it ðŸ˜
 
 You will need to create an API application in [your settings on Strava][strava-api-settings] and take note of the client ID and secret.
 If you are running this locally, you will need to set the callback domain to `localhost:8080`, or your ngrok URL if you want to use [ngrok][ngrok].
-The app stores Strava tokens, the last processed activity per athlete, and summit elevation in Azure Cosmos DB for MongoDB. Use MongoDB locally.
+The app stores Strava tokens and the last processed activity per athlete in Azure Cosmos DB for MongoDB. Use MongoDB locally.
 Optional: If you want to add weather information to your entries, you will need to register for a free [OpenWeather][openweathermap] account and obtain an API key.
 
 ### Running Locally
@@ -75,10 +75,10 @@ Run `TEST_MONGODB_URI=mongodb://127.0.0.1:27017 make test` to include integratio
     
   - in [VSCode][]
   
-2. Create an [Azure Cosmos DB for MongoDB account][cosmos-mongodb] (RU-based, API version 6.0 or newer; not the NoSQL API). In each database, create unsharded `athletes` and `summits` collections. Run `db.summits.createIndex({ athlete_id: 1, year: 1, type: 1 })` in `mongosh` for yearly totals. Use a single write region and Session or Strong consistency for read-after-write totals.
+2. Create an [Azure Cosmos DB for MongoDB account][cosmos-mongodb] (RU-based, API version 6.0 or newer; not the NoSQL API). In each database, create an unsharded `athletes` collection. Use a single write region and Session or Strong consistency for read-after-write updates.
 3. Create an Azure Service Principal for RBAC for the deployment credentials. Follow [these][azure-sp] instructions. Set `MONGODB_URI` and `MONGODB_DATABASE` on **both** slots as deployment slot settings, with separate databases for staging and production. Use the Cosmos DB connection string from Azure, not the local URI. Keep TLS enabled. The app disables retryable writes for Cosmos DB compatibility.
 4. Deploy using your preferred method - either manually from the Azure Functions extension in VSCode or using the GitHub workflow by merging a PR into `main` or pushing directly to main.
-5. After cutover, open `/start` and authorize each athlete again before processing their webhooks. Existing Redis or Postgres records are not imported. Summit totals start with activities processed by the new deployment. Keep the old datastore and its settings for rollback; writes made to Cosmos DB are not copied back.
+5. After cutover, open `/start` and authorize each athlete again before processing their webhooks. Existing Redis or Postgres records are not imported. Keep the old datastore and its settings for rollback; writes made to Cosmos DB are not copied back.
 6. Go for a run.
 
 [klimat]: https://klimat.app/

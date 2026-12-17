@@ -25,7 +25,6 @@ type activityStore interface {
 	Athlete(ctx context.Context, id int64) (database.Athlete, error)
 	SaveToken(ctx context.Context, id int64, token *oauth2.Token) error
 	SaveLastActivity(ctx context.Context, id, activityID int64) error
-	RecordSummit(ctx context.Context, summit database.Summit) (float64, error)
 }
 
 func Handler(store activityStore) http.HandlerFunc {
@@ -100,27 +99,10 @@ func handleUpdate(w http.ResponseWriter, r *http.Request, store activityStore) {
 
 	slog.Info("activity received", "name", activity.Name, "id", activity.ID)
 
-	var summit *activitySummit
-	if activity.Type == "Run" || activity.Type == "Ride" {
-		total, err := store.RecordSummit(ctx, database.Summit{
-			ActivityID: webhook.ObjectID,
-			AthleteID:  athlete.ID,
-			Year:       activity.StartDate.Year(),
-			Type:       activity.Type,
-			Elevation:  activity.TotalElevationGain,
-		})
-		if err != nil {
-			slog.Error("unable to record summit", "error", err)
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			return
-		}
-		summit = &activitySummit{Type: activity.Type, Total: total}
-	}
-
 	baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
 	wclient := client.NewClient(baseURL, nil)
 	trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-	update, msg := constructUpdate(ctx, wclient, activity, trcal, summit)
+	update, msg := constructUpdate(ctx, wclient, activity, trcal)
 
 	// Don't update the activity if DEBUG=1
 	if debug {
@@ -152,18 +134,12 @@ func handleUpdate(w http.ResponseWriter, r *http.Request, store activityStore) {
 	}
 }
 
-type activitySummit struct {
-	Type  string
-	Total float64
-}
-
 type descriptionContent struct {
 	Prefix  string
 	Weather *weather.WeatherInfo
-	Summit  *activitySummit
 }
 
-func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService, summit *activitySummit) (ua *strava.UpdatableActivity, msg string) {
+func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService) (ua *strava.UpdatableActivity, msg string) {
 	var update strava.UpdatableActivity
 	var title string
 	msg = "no activity changes"
@@ -297,12 +273,12 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 		w.Start.Lat, w.Start.Lon, w.End.Lat, w.End.Lon = 0, 0, 0, 0
 	}
 
-	if w != nil || (summit != nil && summit.Total > 0) {
+	if w != nil {
 		prefix := update.Description
 		if activity.Description != "" && prefix == "" {
 			prefix = activity.Description + "\n\n"
 		}
-		description, err := execTemplate("description.tmpl", descriptionContent{Prefix: prefix, Weather: w, Summit: summit})
+		description, err := execTemplate("description.tmpl", descriptionContent{Prefix: prefix, Weather: w})
 		if err != nil {
 			slog.Error("unable to render description", "error", err)
 			return &update, msg

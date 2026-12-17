@@ -345,21 +345,6 @@ func TestConstructUpdate(t *testing.T) {
 			},
 			"virtualride.json",
 		},
-		{
-			"adds summit total for run",
-			&strava.UpdatableActivity{
-				Description: "Test run description\n\nOn the road: ☀️ Clear Sky | 🌡 19-19°C | 👌 16°C | 💦 64-64% | AQI 💚\n\n🦶⬆️ 2000m\n",
-			},
-			"summit_add_for_run.json",
-		},
-		{
-			"adds summit total for ride",
-			&strava.UpdatableActivity{
-				GearID:      "b10013574",
-				Description: "Outside ride description\n\nOn the road: ☀️ Clear Sky | 🌡 19-19°C | 👌 16°C | 💦 64-64% | AQI 💚\n\n🚴‍♂️⬆️ 2000m\n",
-			},
-			"summit_add_for_ride.json",
-		},
 	}
 
 	for _, tc := range tests {
@@ -386,11 +371,7 @@ func TestConstructUpdate(t *testing.T) {
 				t.Errorf("unexpected error parsing test input: %v", err)
 			}
 
-			var summit *activitySummit
-			if strings.HasPrefix(tc.fixture, "summit") {
-				summit = &activitySummit{Type: a.Type, Total: 2000}
-			}
-			got, _ := constructUpdate(t.Context(), rc, &a, trcal, summit)
+			got, _ := constructUpdate(t.Context(), rc, &a, trcal)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("expected %+v, got %+v", tc.want, got)
 			}

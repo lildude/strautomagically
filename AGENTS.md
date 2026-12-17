@@ -68,4 +68,4 @@ Always run `make lint` and `make test` before considering work complete.
 - **Templates**: Go `text/template` files live in `templates/`. Resolve the path from the binary's working directory.
 - **Azure Functions**: The binary is a plain HTTP server. Azure routes requests via `host.json` and `*Function/function.json` definitions.
 - **External APIs**: Strava, OpenWeatherMap, and TrainerRoad are the three external integrations. Use the generic `client.Client` for REST calls. API keys go in env vars, never in code.
-- **Deduplication**: The last processed activity ID is stored per athlete. Summit entries are keyed by activity ID to avoid double-counting retries.
+- **Deduplication**: The last processed activity ID is stored per athlete to prevent duplicate webhook processing.
