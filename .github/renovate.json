@@ -25,6 +25,12 @@
       "matchDepNames": ["go"],
       "matchDepTypes": ["golang"],
       "rangeStrategy": "bump"
+    },
+    {
+      "description": "Stay on the MongoDB version Azure DocumentDB is compatible with",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["mongo"],
+      "allowedVersions": "<8.1"
     }
   ]
 }

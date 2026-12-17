@@ -17,14 +17,14 @@ If I spot a fork and find something I like that you've done, I will pinch it ðŸ˜
 
 You will need to create an API application in [your settings on Strava][strava-api-settings] and take note of the client ID and secret.
 If you are running this locally, you will need to set the callback domain to `localhost:8080`, or your ngrok URL if you want to use [ngrok][ngrok].
-The app stores Strava tokens and the last processed activity per athlete in Azure DocumentDB. Use MongoDB 8 locally.
+The app stores Strava tokens and the last processed activity per athlete in Azure DocumentDB. Use MongoDB 8.0 locally to match DocumentDB compatibility.
 Optional: If you want to add weather information to your entries, you will need to register for a free [OpenWeather][openweathermap] account and obtain an API key.
 
 ### Running Locally
 
 Use the Go version declared in [go.mod](go.mod). Run `go env -w GOTOOLCHAIN=auto` locally so Go downloads the required toolchain when your installed version is older. The dev container enables this automatically; rebuild it after changing its configuration. Tests and deployment in GitHub Actions also use this version, and Renovate proposes updates to keep it current.
 
-1. Start a local MongoDB instance, for example `docker run --rm -p 127.0.0.1:27017:27017 -v strautomagically-mongo:/data/db mongo:8`.
+1. Start a local MongoDB instance, for example `docker run --rm -p 127.0.0.1:27017:27017 -v strautomagically-mongo:/data/db mongo:8.0`.
 2. Create a `.env` file and set the following:
    - `STRAVA_CLIENT_ID` & `STRAVA_CLIENT_SECRET` to the values from Strava
    - `STRAVA_REDIRECT_URI` to the callback domain you registered followed by `/auth`, eg `http://localhost:8080/auth`

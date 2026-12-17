@@ -17,7 +17,7 @@ jobs:
       TEST_MONGODB_URI: mongodb://127.0.0.1:27017
     services:
       mongo:
-        image: mongo:8
+        image: mongo:8.0
         ports:
           - 27017:27017
         options: >-
