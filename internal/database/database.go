@@ -1,4 +1,4 @@
-// Package database stores athlete and activity data in Cosmos DB for MongoDB.
+// Package database stores athlete and activity data in Azure DocumentDB via the MongoDB API.
 package database
 
 import (

@@ -23,7 +23,7 @@ Write idiomatic Go. Follow [Effective Go](https://go.dev/doc/effective-go) and t
 ```
 cmd/strautomagically/main.go    — Entry point, route registration, server setup
 internal/
-├── database/                   — Cosmos DB for MongoDB persistence
+├── database/                   — Azure DocumentDB (MongoDB) persistence
 ├── calendarevent/              — TrainerRoad ICS calendar fetch & parse
 ├── client/                     — Generic REST API client
 ├── handlers/
