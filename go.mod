@@ -1,16 +1,16 @@
 module github.com/lildude/strautomagically
 
-go 1.27.4
+go 1.27.5
 
 require (
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/apognu/gocal v0.9.1
 	github.com/go-redis/redis/v8 v8.11.5
 	github.com/jarcoal/httpmock v1.4.2
 	github.com/joho/godotenv v1.5.1
 	github.com/lildude/go-aqi v0.0.10
 	golang.org/x/oauth2 v0.38.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
