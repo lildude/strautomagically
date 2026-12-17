@@ -3,38 +3,46 @@ package update
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"text/template"
 
 	"github.com/lildude/strautomagically/internal/calendarevent"
 	"github.com/lildude/strautomagically/internal/client"
 	"github.com/lildude/strautomagically/internal/database"
-	"github.com/lildude/strautomagically/internal/model"
 	"github.com/lildude/strautomagically/internal/strava"
-	"github.com/lildude/strautomagically/internal/summits"
 	"github.com/lildude/strautomagically/internal/weather"
 	"golang.org/x/oauth2"
-	"gorm.io/gorm"
 )
 
-func UpdateHandler(w http.ResponseWriter, r *http.Request) {
+type activityStore interface {
+	Athlete(ctx context.Context, id int64) (database.Athlete, error)
+	SaveToken(ctx context.Context, id int64, token *oauth2.Token) error
+	SaveLastActivity(ctx context.Context, id, activityID int64) error
+	RecordSummit(ctx context.Context, summit database.Summit) (float64, error)
+}
+
+func Handler(store activityStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handleUpdate(w, r, store)
+	}
+}
+
+func handleUpdate(w http.ResponseWriter, r *http.Request, store activityStore) {
 	var webhook strava.WebhookPayload
 	if r.Body == nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 
-	body, _ := io.ReadAll(r.Body)
-	if err := json.Unmarshal(body, &webhook); err != nil {
-		log.Println("[ERROR] unable to unmarshal webhook payload:", err)
+	if err := json.NewDecoder(r.Body).Decode(&webhook); err != nil {
+		slog.Error("unable to unmarshal webhook payload", "error", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
@@ -42,117 +50,120 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	// We only react to new activities for now
 	if webhook.AspectType != "create" {
 		w.WriteHeader(http.StatusOK)
-		log.Println("[INFO] ignoring non-create webhook")
+		slog.Info("ignoring non-create webhook")
 		return
 	}
 
-	db, err := database.InitDB()
+	ctx := r.Context()
+	athlete, err := store.Athlete(ctx, webhook.OwnerID)
 	if err != nil {
-		log.Println("[ERROR] unable to connect to database:", err)
+		slog.Error("unable to get athlete", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	var athlete model.Athlete
-	db.First(&athlete, "strava_athlete_id = ?", webhook.OwnerID)
-
-	if athlete.LastActivityID == webhook.ObjectID && os.Getenv("DEBUG") != "1" {
+	debug := os.Getenv("DEBUG") == "1"
+	if os.Getenv("ENV") != "dev" && !debug && athlete.LastActivityID == webhook.ObjectID {
 		w.WriteHeader(http.StatusOK)
-		log.Println("[INFO] ignoring repeat event")
+		slog.Info("ignoring repeat event")
 		return
 	}
 
-	// Create the OAuth http.Client
-	authToken := &oauth2.Token{}
-	if err := athlete.StravaAuthToken.AssignTo(authToken); err != nil {
-		log.Println("[ERROR] unable to assign Strava auth token:", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-	if authToken.AccessToken == "" {
-		log.Println("[ERROR] no access token found")
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-
-	authToken = &oauth2.Token{AccessToken: authToken.AccessToken}
-	ts := strava.OauthConfig.TokenSource(r.Context(), authToken)
-	tc := oauth2.NewClient(r.Context(), ts)
+	ts := strava.OauthConfig.TokenSource(ctx, &athlete.Token)
+	tc := oauth2.NewClient(ctx, ts)
+	surl, _ := url.Parse(strava.BaseURL)
 
 	newToken, err := ts.Token()
 	if err != nil {
-		log.Println("[ERROR] unable to refresh token:", err)
+		slog.Error("unable to refresh token", "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-
-	if newToken.AccessToken != authToken.AccessToken {
-		db.Model(&athlete).Update("strava_auth_token", newToken.AccessToken)
-		log.Println("[INFO] updated token")
+	if newToken != &athlete.Token {
+		err = store.SaveToken(ctx, athlete.ID, newToken)
+		if err != nil {
+			slog.Error("unable to store token", "error", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		slog.Info("updated token")
 	}
 
-	surl, _ := url.Parse(strava.BaseURL)
 	sc := client.NewClient(surl, tc)
 
-	activity, err := strava.GetActivity(sc, webhook.ObjectID) //nolint:contextcheck // TODO: pass context rather then generate in the package.
+	activity, err := strava.GetActivity(ctx, sc, webhook.ObjectID)
 	if err != nil {
-		log.Println("[ERROR] unable to get activity:", err)
+		slog.Error("unable to get activity", "error", sanitizeForLog(err.Error()))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	log.Printf("[INFO] Activity:%s (%d)", activity.Name, activity.ID)
+	slog.Info("activity received", "name", activity.Name, "id", activity.ID)
 
-	// Update the summit record
-	err = summits.UpdateSummit(db, activity)
-	if err != nil {
-		log.Println("[ERROR] unable to update summit record:", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
+	var summit *activitySummit
+	if activity.Type == "Run" || activity.Type == "Ride" {
+		total, err := store.RecordSummit(ctx, database.Summit{
+			ActivityID: webhook.ObjectID,
+			AthleteID:  athlete.ID,
+			Year:       activity.StartDate.Year(),
+			Type:       activity.Type,
+			Elevation:  activity.TotalElevationGain,
+		})
+		if err != nil {
+			slog.Error("unable to record summit", "error", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		summit = &activitySummit{Type: activity.Type, Total: total}
 	}
-	log.Printf("[INFO] updated summit record for athlete %d", athlete.StravaAthleteID)
 
 	baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
 	wclient := client.NewClient(baseURL, nil)
 	trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-	update, msg := constructUpdate(wclient, activity, trcal, db) //nolint:contextcheck // TODO: pass context rather then generate in the package.
+	update, msg := constructUpdate(ctx, wclient, activity, trcal, summit)
 
 	// Don't update the activity if DEBUG=1
-	if os.Getenv("DEBUG") == "1" {
-		log.Printf("[DEBUG] update: %+v\n", update)
-		log.Println("[DEBUG] message:", msg)
+	if debug {
+		slog.Debug("update", "update", update) //nolint:gosec // G706 noise
+		slog.Debug("message", "msg", msg)      //nolint:gosec // G706 noise
 		return
 	}
 
-	if !reflect.DeepEqual(update, strava.UpdatableActivity{}) {
-		var updated *strava.Activity
-		updated, err = strava.UpdateActivity(sc, webhook.ObjectID, update) //nolint:contextcheck // TODO: pass context rather then generate in the package.
+	if *update != (strava.UpdatableActivity{}) {
+		updated, err := strava.UpdateActivity(ctx, sc, webhook.ObjectID, update)
 		if err != nil {
-			log.Println("[ERROR] unable to update activity:", err)
+			slog.Error("unable to update activity", "error", sanitizeForLog(err.Error())) //nolint:gosec // G706 noise
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 
-		log.Printf("[INFO] Activity:%s (%d): %s", updated.Name, updated.ID, msg)
-	}
+		slog.Info("activity updated", "name", updated.Name, "id", updated.ID, "msg", msg) //nolint:gosec // G706 noise
 
-	// Update the athlete's last activity ID
-	db.Model(&athlete).Updates(map[string]interface{}{
-		"last_activity_id": webhook.ObjectID,
-	})
+	}
+	if err := store.SaveLastActivity(ctx, athlete.ID, webhook.ObjectID); err != nil {
+		slog.Error("unable to save activity id", "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusOK)
-	if _, err = w.Write([]byte(``)); err != nil {
-		log.Println("[ERROR]", err)
+	if _, err = w.Write([]byte(`success`)); err != nil {
+		slog.Error("write failed", "error", err)
 	}
+}
+
+type activitySummit struct {
+	Type  string
+	Total float64
 }
 
 type descriptionContent struct {
-	Description string
-	Weather     *weather.WeatherInfo
-	Summit      *summits.ActivitySummit
+	Prefix  string
+	Weather *weather.WeatherInfo
+	Summit  *activitySummit
 }
 
-func constructUpdate(wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService, db *gorm.DB) (ua *strava.UpdatableActivity, msg string) {
+func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService, summit *activitySummit) (ua *strava.UpdatableActivity, msg string) {
 	var update strava.UpdatableActivity
 	var title string
 	msg = "no activity changes"
@@ -168,33 +179,28 @@ func constructUpdate(wclient *client.Client, activity *strava.Activity, trcal *c
 
 	case "Ride":
 		title = activity.Name
-		// Get the name from TrainerRoad calendar, prepend it with TR and set gear to trainer
-		// if external_id starts with trainerroad else set gear to bike and append "- Outside"
 
-		// We assume we've already done this if the activity name starts with TR
-		if !strings.HasPrefix(activity.Name, "TR: ") {
-			event, err := trcal.GetCalendarEvent(activity.StartDate)
-			if err != nil {
-				log.Println("[ERROR] unable to get TrainerRoad calendar event:", err)
-			}
-
-			// We assume if there is an event for the day, the activity is the same
-			if event != nil && event.Summary != "" {
-				log.Println("[INFO] found TrainerRoad calendar event:", event.Summary)
-				title = "TR: " + event.Summary
-			} else {
-				log.Println("[INFO] no TrainerRoad calendar event found")
-			}
-		}
-
-		if activity.ExternalID != "" && activity.ExternalID[0:11] == "trainerroad" {
+		if strings.HasPrefix(activity.ExternalID, "trainerroad") {
 			update.GearID = trainer
 			update.Trainer = true
+
+			// Get the name from TrainerRoad calendar
+			// We assume we've already done this if the activity name starts with TR
+			if !strings.HasPrefix(activity.Name, "TR: ") {
+				event, err := trcal.GetCalendarEvent(ctx, activity.StartDate)
+				if err != nil {
+					slog.Error("unable to get TrainerRoad calendar event", "error", err)
+				}
+
+				if event != nil && event.Summary != "" {
+					slog.Info("found TrainerRoad calendar event", "summary", event.Summary) //nolint:gosec // G706 noise
+					title = "TR: " + event.Summary
+				} else {
+					slog.Info("no TrainerRoad calendar event found")
+				}
+			}
 		} else {
 			update.GearID = bike
-			if strings.HasPrefix(title, "TR: ") {
-				title += " - Outside"
-			}
 		}
 
 		if title != activity.Name {
@@ -210,7 +216,7 @@ func constructUpdate(wclient *client.Client, activity *strava.Activity, trcal *c
 			// We only want the first line if the description contains the app.erg.zone URL
 			if strings.Contains(activity.Description, "app.erg.zone") {
 				title = lines[0]
-				activity.Description = ""
+				update.Description = "\n"
 			}
 		}
 
@@ -249,10 +255,20 @@ func constructUpdate(wclient *client.Client, activity *strava.Activity, trcal *c
 		update.Trainer = true
 		msg = "set gear to trainer"
 	case "Walk":
-		// Mute walks and set shoes
-		update.HideFromHome = true
-		update.GearID = shoes
-		msg = "muted walk"
+		// Check if it's an early morning dog walk (before 9am and at least 20 minutes)
+		hour := activity.StartDateLocal.Hour()
+		if hour < 9 && activity.ElapsedTime >= 1200 {
+			update.Name = "Emptying & Exercising the 🐶"
+			update.Private = false
+			update.GearID = shoes
+			update.WithPet = true
+			msg = "set dog walking title and made public"
+		} else {
+			// Mute walks and set shoes
+			update.HideFromHome = true
+			update.GearID = shoes
+			msg = "muted walk"
+		}
 	case "WeightTraining":
 		// Set Humane Burpees Title for WeightLifting activities between 3 & 7 minutes long
 		if activity.ElapsedTime >= 180 && activity.ElapsedTime <= 420 {
@@ -268,36 +284,45 @@ func constructUpdate(wclient *client.Client, activity *strava.Activity, trcal *c
 	}
 
 	painCave, lat, lon := true, float64(0), float64(0)
-	if len(activity.StartLatlng) > 0 && activity.Type != "VirtualRide" {
+	if len(activity.StartLatlng) >= 2 && activity.Type != "VirtualRide" {
 		painCave, lat, lon = false, activity.StartLatlng[0], activity.StartLatlng[1]
 	}
 
-	w, _ := weather.GetWeatherLine(wclient, activity.StartDateLocal, int32(activity.ElapsedTime), lat, lon) //nolint:gosec // disable G115
-	if painCave {
+	w, err := weather.GetWeatherLine(ctx, wclient, activity.StartDateLocal, activity.ElapsedTime, lat, lon)
+	if err != nil {
+		slog.Warn("unable to get weather", "error", sanitizeForLog(err.Error()))
+	}
+	if w != nil && painCave {
 		// Put lat and lon back to 0 for easier templating
 		w.Start.Lat, w.Start.Lon, w.End.Lat, w.End.Lon = 0, 0, 0, 0
 	}
 
-	summit, err := summits.GetSummitForActivity(db, activity)
-	if err != nil {
-		log.Println("[ERROR] unable to get summit:", err)
-	}
-
-	descriptionContent := descriptionContent{
-		Description: activity.Description,
-		Weather:     w,
-		Summit:      summit,
-	}
-
-	update.Description, err = execTemplate("description.tmpl", descriptionContent)
-	if err != nil {
-		log.Println("[ERROR] unable to parse description template:", err)
+	if w != nil || (summit != nil && summit.Total > 0) {
+		prefix := update.Description
+		if activity.Description != "" && prefix == "" {
+			prefix = activity.Description + "\n\n"
+		}
+		description, err := execTemplate("description.tmpl", descriptionContent{Prefix: prefix, Weather: w, Summit: summit})
+		if err != nil {
+			slog.Error("unable to render description", "error", err)
+			return &update, msg
+		}
+		update.Description = description
+		if w != nil {
+			msg += " & added weather"
+		}
+		msg += " & added weather"
 	}
 
 	return &update, msg
 }
 
-func execTemplate(tmpl string, data interface{}) (string, error) {
+// sanitizeForLog removes newline characters from a string to prevent log injection (CWE-117).
+func sanitizeForLog(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "\n", " "), "\r", " ")
+}
+
+func execTemplate(tmpl string, data any) (string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
 		return "", err

@@ -5,28 +5,49 @@ on:
   workflow_run:
     workflows: [Test]
     types: [completed]
-    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-deployment
+  cancel-in-progress: false
 
 jobs:
   deploy:
     name: Build & Deploy to Staging
     runs-on: ubuntu-latest
     environment: Staging
-    if: ${{ github.event.workflow_run.conclusion == 'success' }}
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       ((github.event.workflow_run.event == 'push' &&
+         github.event.workflow_run.head_branch == 'main') ||
+        (github.event.workflow_run.event == 'pull_request' &&
+         github.event.workflow_run.head_repository.id == github.event.repository.id)))
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        persist-credentials: false
+        ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+      with:
+        go-version-file: 'go.mod'
+        cache: true
 
     - name: Build
-      if: github.ref == 'refs/heads/main'
       run: make build_azure
 
     - name: Login to Azure
-      uses: azure/login@v1
+      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
       with:
         creds: ${{ secrets.AZURE_RBAC_CREDENTIALS }}
 
     - name: 'Deploy to Staging'
-      uses: Azure/functions-action@v1
+      uses: Azure/functions-action@c5060b3b8bb1ebbcb531abd00c822ecbaa8ea656 # v1
       id: fa
       with:
         app-name: ${{ secrets.FUNCTION_APP }}
@@ -35,18 +56,20 @@ jobs:
         respect-funcignore: true
 
     - name: 'Check Deployment'
+      env:
+        EXPECTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       run: |
         i=0
         while [ $i -le 10 ]; do
           sleep 10
           RESPONSE=$(curl -sv "${{ steps.fa.outputs.app-url }}/start" 2>&1 | grep Strautomagically-Version | cut -d' ' -f3)
-          if [ "${RESPONSE//[$'\t\r\n']}" = "${GITHUB_SHA}" ]; then
+          if [ "${RESPONSE//[$'\t\r\n']}" = "${EXPECTED_SHA}" ]; then
             exit 0
           fi
           i=$((i+1))
         done
         echo "Failed to deploy."
-        echo -e "Exp: ${GITHUB_SHA}\nGot: ${RESPONSE//[$'\t\r\n']}."
+        echo -e "Exp: ${EXPECTED_SHA}\nGot: ${RESPONSE//[$'\t\r\n']}."
         exit 1
 
   release-to-prod:
@@ -54,9 +77,14 @@ jobs:
     needs: deploy
     runs-on: ubuntu-latest
     environment: Production
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     steps:
     - name: Login to Azure
-      uses: azure/login@v1
+      uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3
       with:
         creds: ${{ secrets.AZURE_RBAC_CREDENTIALS }}
 

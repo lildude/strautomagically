@@ -7,15 +7,28 @@ on:
   push:
     branches:
       - main
+  merge_group:
 
 jobs:
   test:
     name: Unit Tests
     runs-on: ubuntu-latest
+    env:
+      TEST_MONGODB_URI: mongodb://127.0.0.1:27017
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping: 1}).ok'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
     - name: Set up Go
-      uses: actions/setup-go@v3
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
       with:
         go-version-file: 'go.mod'
         cache: true
@@ -27,7 +40,7 @@ jobs:
       run: make coverage
 
     - name: Lint
-      uses: golangci/golangci-lint-action@v6.5.1
+      uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
       with:
-        version: v1.63.4
+        version: v2.16.0
         skip-cache: true

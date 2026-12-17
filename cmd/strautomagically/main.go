@@ -1,9 +1,11 @@
 package main
 
 import (
-	"log"
+	"context"
+	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	// Autoloads .env file to supply environment variables.
 	_ "github.com/joho/godotenv/autoload"
@@ -12,65 +14,59 @@ import (
 	"github.com/lildude/strautomagically/internal/handlers/auth"
 	"github.com/lildude/strautomagically/internal/handlers/callback"
 	"github.com/lildude/strautomagically/internal/handlers/update"
-	"github.com/lildude/strautomagically/internal/strava"
 )
 
 var Version = "dev"
 
 func main() {
-	// Initialize the database
-	db, err := database.InitDB()
+	client, err := database.Connect(os.Getenv("MONGODB_URI"))
 	if err != nil {
-		log.Fatalf("Failed to initialize database: %v", err)
+		slog.Error("unable to configure database", "error", err)
+		os.Exit(1)
 	}
-
-	// Pass the database instance to handlers if needed
-	_ = db
-
+	if err := client.Ping(context.Background(), nil); err != nil {
+		slog.Error("unable to connect to database", "error", err)
+		os.Exit(1)
+	}
+	dbName := os.Getenv("MONGODB_DATABASE")
+	if dbName == "" {
+		dbName = "strautomagically"
+	}
+	store := database.New(client.Database(dbName))
+	signupDisabled := os.Getenv("DISABLE_SIGNUP") == "true"
 	port := ":8080"
 	if val, ok := os.LookupEnv("FUNCTIONS_CUSTOMHANDLER_PORT"); ok {
 		port = ":" + val
 	}
-	http.HandleFunc("/start", indexHandler)
-	http.HandleFunc("/auth", auth.AuthHandler)
-	http.HandleFunc("/webhook", webhookHandler)
 
-	log.SetFlags(0)
-	log.Println("[INFO] Starting server on port", port)
-	log.Fatal(http.ListenAndServe(port, nil)) //#nosec: G114
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, _ *http.Request) {
+		indexHandler(w, signupDisabled)
+	})
+	mux.HandleFunc("/auth", auth.Handler(store, signupDisabled))
+	mux.HandleFunc("GET /webhook", callback.CallbackHandler)
+	mux.HandleFunc("POST /webhook", update.Handler(store))
+
+	srv := &http.Server{
+		Addr:              port,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	slog.Info("starting server", "port", port)
+	if err := srv.ListenAndServe(); err != nil {
+		slog.Error("server error", "error", err)
+		os.Exit(1)
+	}
 }
 
-func indexHandler(w http.ResponseWriter, r *http.Request) {
+func indexHandler(w http.ResponseWriter, signupDisabled bool) {
 	w.Header().Set("Strautomagically-Version", Version)
-	// If DISABLE_SIGNUP is set, return a 200 OK response
-	if os.Getenv("DISABLE_SIGNUP") == "true" {
-		w.WriteHeader(http.StatusOK)
-		return
-	} else {
-		stateToken := os.Getenv("STRAVA_STATE_TOKEN")
-		url := strava.OauthConfig.AuthCodeURL(stateToken)
-		if _, err := w.Write([]byte(`<!DOCTYPE html>
-			<html>
-			<head>
-				<title>Strautomagically</title>
-			</head>
-			<body>
-				<h1>Strautomagically</h1>
-				<p>
-				<a href="` + url + `" style="display: inline-block; padding: 10px 20px; background-color: #fc5200; color: white; text-decoration: none; border-radius: 5px;">Connect</a>
-				</p>
-			</body>
-			</html>`)); err != nil {
-			log.Println("[ERROR]", err)
-		}
+	body := "Strautomagically"
+	if !signupDisabled {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		body = `<!doctype html><title>Strautomagically</title><h1>Strautomagically</h1><a href="/auth">Connect</a>`
 	}
-}
-
-func webhookHandler(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		callback.CallbackHandler(w, r)
-	}
-	if r.Method == http.MethodPost {
-		update.UpdateHandler(w, r)
+	if _, err := w.Write([]byte(body)); err != nil {
+		slog.Error("write failed", "error", err)
 	}
 }

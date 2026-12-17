@@ -2,40 +2,90 @@
 package auth
 
 import (
-	"log"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"log/slog"
 	"net/http"
-	"os"
 
-	"github.com/jackc/pgtype"
-	"github.com/lildude/strautomagically/internal/database"
-	"github.com/lildude/strautomagically/internal/model"
 	"github.com/lildude/strautomagically/internal/strava"
+	"golang.org/x/oauth2"
 )
 
-func AuthHandler(w http.ResponseWriter, r *http.Request) {
+const oauthStateCookie = "oauth_state"
+
+// newStateCookie returns an http.Cookie for the OAuth state with standard security attributes.
+// The Secure flag is set only when the request arrived over HTTPS.
+func newStateCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{ //nolint:gosec // G124: HttpOnly and SameSite are set explicitly; Secure is set dynamically based on the request protocol
+		Name:     oauthStateCookie,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https",
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	}
+}
+
+type athleteStore interface {
+	SaveAthlete(ctx context.Context, id int64, name string, token *oauth2.Token) error
+}
+
+func Handler(store athleteStore, signupDisabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if signupDisabled {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+		authenticate(w, r, store)
+	}
+}
+
+func authenticate(w http.ResponseWriter, r *http.Request, store athleteStore) {
 	err := r.ParseForm()
 	if err != nil {
-		log.Println("[ERROR] unable to parse form:", err)
+		slog.Error("unable to parse form", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
 	state := r.Form.Get("state")
-	stateToken := os.Getenv("STRAVA_STATE_TOKEN")
-
-	db, err := database.InitDB()
-	if err != nil {
-		log.Println("[ERROR] unable to connect to database:", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+	if state == "" {
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			slog.Error("failed to generate OAuth state", "error", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
+		}
+		oauthState := hex.EncodeToString(b)
+		http.SetCookie(w, newStateCookie(r, oauthState, 600))
+		http.Redirect(w, r, strava.OauthConfig.AuthCodeURL(oauthState), http.StatusFound)
 		return
 	}
 
-	var athlete model.Athlete
-
-	if state != stateToken {
+	// Validate the returned state against the value stored in the cookie.
+	// r.Cookie only ever returns nil or http.ErrNoCookie.
+	stateCookie, err := r.Cookie(oauthStateCookie)
+	if errors.Is(err, http.ErrNoCookie) {
+		slog.Warn("oauth state cookie missing")
 		http.Error(w, "state invalid", http.StatusBadRequest)
 		return
 	}
+	if stateCookie.Value == "" {
+		slog.Warn("oauth state cookie empty")
+		http.Error(w, "state invalid", http.StatusBadRequest)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(state)) != 1 {
+		slog.Warn("oauth state mismatch")
+		http.Error(w, "state invalid", http.StatusBadRequest)
+		return
+	}
+	// Clear the state cookie immediately after successful validation to prevent reuse.
+	http.SetCookie(w, newStateCookie(r, "", -1))
 	code := r.Form.Get("code")
 	if code == "" {
 		http.Error(w, "code not found", http.StatusBadRequest)
@@ -43,59 +93,36 @@ func AuthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := strava.OauthConfig.Exchange(r.Context(), code)
 	if err != nil {
-		log.Println("[ERROR]", err)
+		slog.Error("token exchange failed", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	athleteInfo, ok := token.Extra("athlete").(map[string]interface{})
-	if !ok {
-		log.Println("[ERROR] unable to get athlete info", err)
+	athlete, _ := token.Extra("athlete").(map[string]any)
+	id, ok := athlete["id"].(float64)
+	if !ok || id <= 0 {
+		slog.Error("unable to get athlete info")
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	// Insert or update the athlete in the database
-	// Check if the athlete already exists
-	err = db.Where("strava_athlete_id = ?", int64(athleteInfo["id"].(float64))).First(&athlete).Error
-	if err != nil && err.Error() != "record not found" {
-		log.Println("[ERROR] unable to find athlete:", err)
+	name, _ := athlete["username"].(string)
+	err = store.SaveAthlete(r.Context(), int64(id), name, token)
+	if err != nil {
+		slog.Error("unable to store token", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	if err == nil {
-		// Athlete exists, update the record
-		if err := athlete.StravaAuthToken.Set(token); err != nil {
-			log.Println("[ERROR] failed to set StravaAuthToken:", err)
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			return
-		}
-		db.Save(&athlete)
-		log.Println("[INFO] successfully updated athlete:", athleteInfo["username"])
-	} else {
-		// Athlete does not exist, create a new record
-		athlete.StravaAuthToken = pgtype.JSONB{}
-		if err := athlete.StravaAuthToken.Set(token); err != nil {
-			log.Println("[ERROR] failed to set StravaAuthToken:", err)
-			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			return
-		}
-		athlete.StravaAthleteID = int64(athleteInfo["id"].(float64))
-		athlete.StravaAthleteName = athleteInfo["username"].(string)
-		athlete.LastActivityID = 0
-
-		db.Create(&athlete)
-		log.Println("[INFO] successfully authenticated:", athleteInfo["username"])
-	}
+	slog.Info("successfully authenticated", "athlete_id", int64(id))
 
 	// Subscribe to the activity stream - should this be here?
-	ok, err = Subscribe()
+	ok, err = Subscribe(r.Context())
 	if !ok {
-		log.Println("[ERROR] failed to subscribe to strava webhook:", err)
+		slog.Error("failed to subscribe to strava webhook", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	log.Println("[INFO] successfully subscribed to Strava activity feed")
+	slog.Info("successfully subscribed to strava activity feed")
 
 	http.Redirect(w, r, "/start", http.StatusFound)
 }

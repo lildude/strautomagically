@@ -24,18 +24,6 @@ start: build
 run:
 	air -c .air.toml
 
-get-auth-token:
-	echo GET strava_auth_token | redis-cli -u ${REDIS_URL} --no-auth-warning | jq
-
-get-last-activity:
-	echo GET strava_activity | redis-cli -u ${REDIS_URL} --no-auth-warning | jq
-
-reset-last-activity:
-	echo DEL strava_activity | redis-cli -u ${REDIS_URL} --no-auth-warning
-
-reset-auth-token:
-	echo DEL strava_auth_token | redis-cli -u ${REDIS_URL} --no-auth-warning
-
 # Really not sure which of these get things working, but it should produce something like:
 # {
 #   "clientId": "...",
@@ -49,11 +37,13 @@ reset-auth-token:
 #   "galleryEndpointUrl": "https://gallery.azure.com/",
 #   "managementEndpointUrl": "https://management.core.windows.net/"
 # }
-# Set this in AZURE_RBAC_CREDENTIALS in GitHub Actions secrets
+# Set this in AZURE_RBAC_CREDENTIALS in GitHub Actions secrets - we only need the first 4 fields.
 new-azure-creds:
 	az ad sp create-for-rbac --name "Strautomagically" --role contributor \
-    --scopes /subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/strautomagically/providers/Microsoft.Web/sites/strautomagically
+    --scopes /subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/strautomagically/providers/Microsoft.Web/sites/strautomagically \
+		--years 5 --json-auth \
+		| jq '{clientId, clientSecret, subscriptionId, tenantId}'
 
-	# az ad sp create-for-rbac --name "Strautomagically" --role contributor \
-  #   --scopes /subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/strautomagically
+# az ad sp create-for-rbac --name "Strautomagically" --role contributor \
+#   --scopes /subscriptions/${AZURE_SUBSCRIPTION_ID}/resourceGroups/strautomagically
 

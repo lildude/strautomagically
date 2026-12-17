@@ -1,38 +1,19 @@
 package auth
 
 import (
-	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgtype"
 	"github.com/jarcoal/httpmock"
-	"github.com/lildude/strautomagically/internal/database"
-	"github.com/lildude/strautomagically/internal/model"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
+	"github.com/lildude/strautomagically/internal/database/databasetest"
 )
-
-func setupTestDB(t *testing.T) *gorm.DB {
-	db, err := gorm.Open(sqlite.Open("file::memory:?cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatalf("failed to connect to test database: %v", err)
-	}
-
-	err = db.AutoMigrate(&model.Athlete{})
-	if err != nil {
-		t.Fatalf("failed to migrate test database: %v", err)
-	}
-
-	return db
-}
 
 func TestAuthHandler(t *testing.T) {
 	// Discard logs to avoid polluting test output
-	log.SetOutput(io.Discard)
+	slog.SetDefault(slog.New(slog.DiscardHandler))
 
 	httpmock.Activate()
 	defer httpmock.DeactivateAndReset()
@@ -57,42 +38,38 @@ func TestAuthHandler(t *testing.T) {
 	httpmock.RegisterResponder("POST", "https://www.strava.com/api/v3/push_subscriptions",
 		httpmock.NewStringResponder(200, `{"id":1}`))
 
-	db := setupTestDB(t)
-	database.SetTestDB(db)
-
-	tokenJSON := pgtype.JSONB{}
-	tokenJSON.Set(map[string]string{"access_token": "123456789"})
-	db.Create(&model.Athlete{
-		StravaAthleteID:   1,
-		StravaAthleteName: "test",
-		StravaAuthToken:   tokenJSON,
-	})
-
-	t.Setenv("STRAVA_STATE_TOKEN", "test-state-token")
+	const testValidState = "abc123def456ghi7"
 
 	tests := []struct {
-		name  string
-		query string
-		body  string
-		want  int
+		name        string
+		query       string
+		body        string
+		stateCookie string
+		want        int
 	}{
 		{
-			name:  "Invalid state",
-			query: "?state=invalid-state",
-			body:  "",
-			want:  http.StatusBadRequest,
-		},
-		{
-			name:  "Valid state but no code",
-			query: "?state=test-state-token",
-			body:  "",
-			want:  http.StatusBadRequest,
-		},
-		{
-			name:  "Valid state and code",
-			query: "?state=test-state-token&code=test-code",
+			name:  "no state redirects to strava",
+			query: "",
 			body:  "",
 			want:  http.StatusFound,
+		},
+		{
+			name:        "invalid state",
+			query:       "?state=invalid-state",
+			stateCookie: testValidState,
+			want:        http.StatusBadRequest,
+		},
+		{
+			name:        "valid state but no code",
+			query:       "?state=" + testValidState,
+			stateCookie: testValidState,
+			want:        http.StatusBadRequest,
+		},
+		{
+			name:        "valid state and code",
+			query:       "?state=" + testValidState + "&code=test-code",
+			stateCookie: testValidState,
+			want:        http.StatusFound,
 		},
 	}
 
@@ -102,9 +79,20 @@ func TestAuthHandler(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.stateCookie != "" {
+				req.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: tc.stateCookie})
+			}
 			rr := httptest.NewRecorder()
-			handler := http.HandlerFunc(AuthHandler)
-			handler.ServeHTTP(rr, req)
+			if !strings.Contains(tc.query, "&code=") {
+				Handler(nil, false).ServeHTTP(rr, req)
+			} else {
+				db := databasetest.New(t)
+				Handler(db, false).ServeHTTP(rr, req)
+				athlete, err := db.Athlete(t.Context(), 1)
+				if err != nil || athlete.Token.AccessToken != "123456789" || athlete.Name != "test" {
+					t.Errorf("athlete or token not stored: %v", err)
+				}
+			}
 
 			if status := rr.Code; status != tc.want {
 				t.Errorf("%s: handler returned wrong status code: got %d want %d", tc.name, status, tc.want)
