@@ -1,7 +1,7 @@
 # Strautomagically
 
 Webhook endpoint that runs on Azure Functions to do stuff automagically to my Strava activities as they appear.
-Inspired by [Klimat][klimat], [Strautomator][strautomator] and [Summit Bag][summitbag]]
+Inspired by [Klimat][klimat] and [Strautomator][strautomator].
 
 ## 🚧 WIP 🚧
 
@@ -84,7 +84,6 @@ Run `TEST_MONGODB_URI=mongodb://127.0.0.1:27017 make test` to include integratio
 
 [klimat]: https://klimat.app/
 [strautomator]: https://strautomator.com
-[summitbag]: https://summitbag.com
 [strava-api-settings]: https://www.strava.com/settings/api
 [ngrok]: https://ngrok.com/
 [documentdb]: https://learn.microsoft.com/en-us/azure/documentdb/overview
