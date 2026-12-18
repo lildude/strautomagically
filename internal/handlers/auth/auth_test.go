@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/jarcoal/httpmock"
+	"github.com/lildude/strautomagically/internal/database/databasetest"
 )
 
 func TestAuthHandler(t *testing.T) {
@@ -37,10 +37,6 @@ func TestAuthHandler(t *testing.T) {
 
 	httpmock.RegisterResponder("POST", "https://www.strava.com/api/v3/push_subscriptions",
 		httpmock.NewStringResponder(200, `{"id":1}`))
-
-	r := miniredis.RunT(t)
-	defer r.Close()
-	t.Setenv("REDIS_URL", "redis://"+r.Addr())
 
 	const testValidState = "abc123def456ghi7"
 
@@ -87,8 +83,16 @@ func TestAuthHandler(t *testing.T) {
 				req.AddCookie(&http.Cookie{Name: oauthStateCookie, Value: tc.stateCookie})
 			}
 			rr := httptest.NewRecorder()
-			handler := http.HandlerFunc(AuthHandler)
-			handler.ServeHTTP(rr, req)
+			if !strings.Contains(tc.query, "&code=") {
+				Handler(nil, false).ServeHTTP(rr, req)
+			} else {
+				db := databasetest.New(t)
+				Handler(db, false).ServeHTTP(rr, req)
+				athlete, err := db.Athlete(t.Context(), 1)
+				if err != nil || athlete.Token.AccessToken != "123456789" || athlete.Name != "test" {
+					t.Errorf("athlete or token not stored: %v", err)
+				}
+			}
 
 			if status := rr.Code; status != tc.want {
 				t.Errorf("%s: handler returned wrong status code: got %d want %d", tc.name, status, tc.want)

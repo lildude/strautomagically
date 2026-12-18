@@ -2,15 +2,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
 
-	"github.com/lildude/strautomagically/internal/cache"
 	"github.com/lildude/strautomagically/internal/strava"
 	"golang.org/x/oauth2"
 )
@@ -31,7 +30,21 @@ func newStateCookie(r *http.Request, value string, maxAge int) *http.Cookie {
 	}
 }
 
-func AuthHandler(w http.ResponseWriter, r *http.Request) {
+type athleteStore interface {
+	SaveAthlete(ctx context.Context, id int64, name string, token *oauth2.Token) error
+}
+
+func Handler(store athleteStore, signupDisabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if signupDisabled {
+			http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
+			return
+		}
+		authenticate(w, r, store)
+	}
+}
+
+func authenticate(w http.ResponseWriter, r *http.Request, store athleteStore) {
 	err := r.ParseForm()
 	if err != nil {
 		slog.Error("unable to parse form", "error", err)
@@ -40,35 +53,16 @@ func AuthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state := r.Form.Get("state")
-	che, err := cache.NewRedisCache(r.Context(), os.Getenv("REDIS_URL"))
-	if err != nil {
-		slog.Error("unable to create redis cache", "error", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-
-	authToken := &oauth2.Token{}
-	if err := che.GetJSON(r.Context(), "strava_auth_token", &authToken); err != nil {
-		slog.Warn("unable to get cached auth token", "error", err)
-	}
-
 	if state == "" {
-		if authToken.AccessToken == "" {
-			// Generate a cryptographically random per-request state to prevent CSRF attacks.
-			b := make([]byte, 16)
-			if _, err := rand.Read(b); err != nil {
-				slog.Error("failed to generate OAuth state", "error", err)
-				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-				return
-			}
-			oauthState := hex.EncodeToString(b)
-			http.SetCookie(w, newStateCookie(r, oauthState, 600))
-			u := strava.OauthConfig.AuthCodeURL(oauthState)
-			slog.Info("redirecting to strava auth", "state_len", len(oauthState))
-			http.Redirect(w, r, u, http.StatusFound)
-		} else {
-			http.Redirect(w, r, "/start", http.StatusFound)
+		b := make([]byte, 16)
+		if _, err := rand.Read(b); err != nil {
+			slog.Error("failed to generate OAuth state", "error", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+			return
 		}
+		oauthState := hex.EncodeToString(b)
+		http.SetCookie(w, newStateCookie(r, oauthState, 600))
+		http.Redirect(w, r, strava.OauthConfig.AuthCodeURL(oauthState), http.StatusFound)
 		return
 	}
 
@@ -104,20 +98,22 @@ func AuthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	athlete, ok := token.Extra("athlete").(map[string]any)
-	if !ok {
+	athlete, _ := token.Extra("athlete").(map[string]any)
+	id, ok := athlete["id"].(float64)
+	if !ok || id <= 0 {
 		slog.Error("unable to get athlete info")
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	err = che.SetJSON(r.Context(), "strava_auth_token", token)
+	name, _ := athlete["username"].(string)
+	err = store.SaveAthlete(r.Context(), int64(id), name, token)
 	if err != nil {
 		slog.Error("unable to store token", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	slog.Info("successfully authenticated", "username", athlete["username"])
+	slog.Info("successfully authenticated", "athlete_id", int64(id))
 
 	// Subscribe to the activity stream - should this be here?
 	ok, err = Subscribe(r.Context())
