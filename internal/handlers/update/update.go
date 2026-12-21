@@ -5,34 +5,42 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strconv"
 	"strings"
 	"text/template"
 
-	"github.com/lildude/strautomagically/internal/cache"
 	"github.com/lildude/strautomagically/internal/calendarevent"
 	"github.com/lildude/strautomagically/internal/client"
+	"github.com/lildude/strautomagically/internal/database"
 	"github.com/lildude/strautomagically/internal/strava"
 	"github.com/lildude/strautomagically/internal/weather"
 	"golang.org/x/oauth2"
 )
 
-func UpdateHandler(w http.ResponseWriter, r *http.Request) {
+type activityStore interface {
+	Athlete(ctx context.Context, id int64) (database.Athlete, error)
+	SaveToken(ctx context.Context, id int64, token *oauth2.Token) error
+	SaveLastActivity(ctx context.Context, id, activityID int64) error
+}
+
+func Handler(store activityStore) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		handleUpdate(w, r, store)
+	}
+}
+
+func handleUpdate(w http.ResponseWriter, r *http.Request, store activityStore) {
 	var webhook strava.WebhookPayload
 	if r.Body == nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
 
-	body, _ := io.ReadAll(r.Body)
-	if err := json.Unmarshal(body, &webhook); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&webhook); err != nil {
 		slog.Error("unable to unmarshal webhook payload", "error", err)
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
@@ -45,51 +53,36 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rcache, err := cache.NewRedisCache(r.Context(), os.Getenv("REDIS_URL"))
+	ctx := r.Context()
+	athlete, err := store.Athlete(ctx, webhook.OwnerID)
 	if err != nil {
-		slog.Error("unable to create redis cache", "error", err)
+		slog.Error("unable to get athlete", "error", err)
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
-	// See if we've seen this activity before
-	aid, err := rcache.Get(r.Context(), "strava_activity")
-	if err != nil {
-		slog.Error("unable to get activity id from cache", "error", err)
-	}
-	// Convert aid to int
-	s, _ := aid.(string)
-	aidInt, _ := strconv.ParseInt(s, 10, 64)
-
-	if os.Getenv("ENV") != "dev" && aidInt == webhook.ObjectID {
+	debug := os.Getenv("DEBUG") == "1"
+	if os.Getenv("ENV") != "dev" && !debug && athlete.LastActivityID == webhook.ObjectID {
 		w.WriteHeader(http.StatusOK)
 		slog.Info("ignoring repeat event")
 		return
 	}
 
-	// Create the OAuth http.Client
-	authToken := &oauth2.Token{}
-	err = rcache.GetJSON(r.Context(), "strava_auth_token", &authToken)
-	if err != nil {
-		slog.Error("unable to get token", "error", err)
-		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-		return
-	}
-
-	// The Oauth2 library handles refreshing the token if it's expired.
-	ts := strava.OauthConfig.TokenSource(r.Context(), authToken)
-	tc := oauth2.NewClient(r.Context(), ts)
+	ts := strava.OauthConfig.TokenSource(ctx, &athlete.Token)
+	tc := oauth2.NewClient(ctx, ts)
 	surl, _ := url.Parse(strava.BaseURL)
 
 	newToken, err := ts.Token()
 	if err != nil {
 		slog.Error("unable to refresh token", "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
-	if newToken.AccessToken != authToken.AccessToken {
-		err = rcache.SetJSON(r.Context(), "strava_auth_token", newToken)
+	if newToken != &athlete.Token {
+		err = store.SaveToken(ctx, athlete.ID, newToken)
 		if err != nil {
 			slog.Error("unable to store token", "error", err)
+			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 			return
 		}
 		slog.Info("updated token")
@@ -97,7 +90,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 
 	sc := client.NewClient(surl, tc)
 
-	activity, err := strava.GetActivity(r.Context(), sc, webhook.ObjectID)
+	activity, err := strava.GetActivity(ctx, sc, webhook.ObjectID)
 	if err != nil {
 		slog.Error("unable to get activity", "error", sanitizeForLog(err.Error()))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -109,18 +102,17 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
 	wclient := client.NewClient(baseURL, nil)
 	trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-	update, msg := constructUpdate(r.Context(), wclient, activity, trcal)
+	update, msg := constructUpdate(ctx, wclient, activity, trcal)
 
 	// Don't update the activity if DEBUG=1
-	if os.Getenv("DEBUG") == "1" {
+	if debug {
 		slog.Debug("update", "update", update) //nolint:gosec // G706 noise
 		slog.Debug("message", "msg", msg)      //nolint:gosec // G706 noise
 		return
 	}
 
-	if !reflect.DeepEqual(update, strava.UpdatableActivity{}) {
-		var updated *strava.Activity
-		updated, err = strava.UpdateActivity(r.Context(), sc, webhook.ObjectID, update)
+	if *update != (strava.UpdatableActivity{}) {
+		updated, err := strava.UpdateActivity(ctx, sc, webhook.ObjectID, update)
 		if err != nil {
 			slog.Error("unable to update activity", "error", sanitizeForLog(err.Error())) //nolint:gosec // G706 noise
 			http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
@@ -129,17 +121,22 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 
 		slog.Info("activity updated", "name", updated.Name, "id", updated.ID, "msg", msg) //nolint:gosec // G706 noise
 
-		// Cache activity ID if we've succeeded
-		err = rcache.Set(r.Context(), "strava_activity", webhook.ObjectID)
-		if err != nil {
-			slog.Error("unable to cache activity id", "error", err)
-		}
+	}
+	if err := store.SaveLastActivity(ctx, athlete.ID, webhook.ObjectID); err != nil {
+		slog.Error("unable to save activity id", "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
 	}
 
 	w.WriteHeader(http.StatusOK)
 	if _, err = w.Write([]byte(`success`)); err != nil {
 		slog.Error("write failed", "error", err)
 	}
+}
+
+type descriptionContent struct {
+	Prefix  string
+	Weather *weather.WeatherInfo
 }
 
 func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService) (ua *strava.UpdatableActivity, msg string) {
@@ -263,26 +260,33 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	}
 
 	painCave, lat, lon := true, float64(0), float64(0)
-	if len(activity.StartLatlng) > 0 && activity.Type != "VirtualRide" {
+	if len(activity.StartLatlng) >= 2 && activity.Type != "VirtualRide" {
 		painCave, lat, lon = false, activity.StartLatlng[0], activity.StartLatlng[1]
 	}
 
-	w, _ := weather.GetWeatherLine(ctx, wclient, activity.StartDateLocal, activity.ElapsedTime, lat, lon)
-	if painCave {
+	w, err := weather.GetWeatherLine(ctx, wclient, activity.StartDateLocal, activity.ElapsedTime, lat, lon)
+	if err != nil {
+		slog.Warn("unable to get weather", "error", sanitizeForLog(err.Error()))
+	}
+	if w != nil && painCave {
 		// Put lat and lon back to 0 for easier templating
 		w.Start.Lat, w.Start.Lon, w.End.Lat, w.End.Lon = 0, 0, 0, 0
 	}
 
 	if w != nil {
-		wtr, err := execTemplate("weather.tmpl", w)
+		prefix := update.Description
+		if activity.Description != "" && prefix == "" {
+			prefix = activity.Description + "\n\n"
+		}
+		description, err := execTemplate("description.tmpl", descriptionContent{Prefix: prefix, Weather: w})
 		if err != nil {
-			slog.Error("unable to parse weather template", "error", err)
+			slog.Error("unable to render description", "error", err)
+			return &update, msg
 		}
-
-		if activity.Description != "" && update.Description != "\n" {
-			update.Description = activity.Description + "\n\n"
+		update.Description = description
+		if w != nil {
+			msg += " & added weather"
 		}
-		update.Description += wtr
 		msg += " & added weather"
 	}
 

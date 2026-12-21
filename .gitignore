@@ -15,7 +15,6 @@
 # vendor/
 bin/
 tmp/
-.env
-.env.prod
-strautomagically
+.env*
+/strautomagically
 local.settings.json

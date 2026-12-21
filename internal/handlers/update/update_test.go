@@ -1,7 +1,6 @@
 package update
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,11 +13,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/jarcoal/httpmock"
 	"github.com/lildude/strautomagically/internal/calendarevent"
 	"github.com/lildude/strautomagically/internal/client"
+	"github.com/lildude/strautomagically/internal/database/databasetest"
 	"github.com/lildude/strautomagically/internal/strava"
+	"golang.org/x/oauth2"
 )
 
 func TestUpdateHandler(t *testing.T) {
@@ -52,72 +52,78 @@ func TestUpdateHandler(t *testing.T) {
 	tests := []struct {
 		name        string
 		webhookBody string
-		redis       []string // Used to seed Redis with the expected values for the tests
+		lastID      int64
 		wantStatus  int
 	}{
 		{
 			"no webhook body",
 			``,
-			[]string{"", ""},
+			0,
 			400,
 		},
 		{
 			"invalid JSON in webhook body",
 			`{"foo: "bar"}`,
-			[]string{"", ""},
+			0,
 			400,
 		},
 		{
 			"non-create event",
 			`{"aspect_type": "update"}`,
-			[]string{"", ""},
+			0,
 			200,
 		},
 		{
-			"unresponsive redis",
-			`{"aspect_type": "create", "object_id": 123}`,
-			[]string{"", ""},
+			"unknown athlete",
+			`{"aspect_type": "create", "object_id": 123, "owner_id": 1}`,
+			0,
 			500,
 		},
 		{
 			"repeat event",
-			`{"aspect_type": "create", "object_id": 123}`,
-			[]string{token, "123"},
+			`{"aspect_type": "create", "object_id": 123, "owner_id": 1}`,
+			123,
 			200,
 		},
 		{
 			"create event",
-			`{"aspect_type": "create", "object_id": 456}`,
-			[]string{token, ""},
+			`{"aspect_type": "create", "object_id": 456, "owner_id": 1}`,
+			123,
 			200,
 		},
 	}
 
-	r := miniredis.RunT(t)
-	defer r.Close()
-
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// Pre-populate Redis with the expected values, if set, and set REDIS_URL to use the miniredis instance
-			if tc.redis[0] != "" {
-				t.Setenv("REDIS_URL", "redis://"+r.Addr())
-				r.Set("strava_auth_token", tc.redis[0])
-				r.Set("strava_activity", tc.redis[1])
-			} else {
-				t.Setenv("REDIS_URL", "foobar") // Forces a quick failure mimicking a non-existent Redis instance
+			var store activityStore
+			if tc.lastID != 0 || tc.name == "unknown athlete" {
+				db := databasetest.New(t)
+				store = db
+				if tc.lastID != 0 {
+					if err := db.SaveAthlete(t.Context(), 1, "athlete", &oauth2.Token{RefreshToken: "seed-refresh"}); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.SaveLastActivity(t.Context(), 1, tc.lastID); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 
-			req, err := http.NewRequest(http.MethodGet, "/webhook", strings.NewReader(tc.webhookBody))
+			req, err := http.NewRequest(http.MethodPost, "/webhook", strings.NewReader(tc.webhookBody))
 			if err != nil {
 				t.Fatal(err)
 			}
 			rr := httptest.NewRecorder()
-			// Fudging it as webhookHandler handles /webhook but calls updateHandler if it receives a POST request
-			handler := http.HandlerFunc(UpdateHandler)
-			handler.ServeHTTP(rr, req)
+			Handler(store).ServeHTTP(rr, req)
 
 			if status := rr.Code; status != tc.wantStatus {
 				t.Errorf("%s: handler returned wrong status code: got %d want %d", tc.name, status, tc.wantStatus)
+			}
+			if tc.name == "create event" {
+				athlete, err := store.Athlete(t.Context(), 1)
+				if err != nil || athlete.LastActivityID != 456 || athlete.Token.RefreshToken != "987654321" {
+					t.Errorf("processed activity or refreshed token not stored: %v", err)
+				}
 			}
 		})
 	}
@@ -135,7 +141,8 @@ func TestConstructUpdate(t *testing.T) {
 	// Discard logs to avoid polluting test output
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 
-	rc, mux, _ := setup()
+	rc, mux, teardown := setup()
+	t.Cleanup(teardown)
 	mux.HandleFunc("/data/3.0/onecall/timemachine", func(w http.ResponseWriter, r *http.Request) {
 		resp, _ := os.ReadFile("testdata/weather.json")
 		fmt.Fprintln(w, string(resp))
@@ -364,7 +371,7 @@ func TestConstructUpdate(t *testing.T) {
 				t.Errorf("unexpected error parsing test input: %v", err)
 			}
 
-			got, _ := constructUpdate(context.Background(), rc, &a, trcal)
+			got, _ := constructUpdate(t.Context(), rc, &a, trcal)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("expected %+v, got %+v", tc.want, got)
 			}
