@@ -167,7 +167,7 @@ func TestConstructUpdate(t *testing.T) {
 				Name:    "Emptying & Exercising the 🐶",
 				Private: false,
 				GearID:  "g10043849",
-				Tags:    map[string]bool{"WithPet": true},
+				Tags:    &strava.UpdatableActivityTags{WithPet: new(true)},
 			},
 			"walk_early_morning_long.json",
 		},

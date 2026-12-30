@@ -68,7 +68,7 @@ func TestUpdateActivity(t *testing.T) {
 		var tags map[string]bool
 		if err := json.Unmarshal(body["tags"], &tags); err != nil {
 			t.Errorf("decode activity update tags: %v", err)
-		} else if want := map[string]bool{"WithPet": true}; !reflect.DeepEqual(tags, want) {
+		} else if want := map[string]bool{"WithPet": true, "Recovery": false}; !reflect.DeepEqual(tags, want) {
 			t.Errorf("activity update tags = %v, want %v", tags, want)
 		}
 		if _, ok := body["with_pet"]; ok {
@@ -87,7 +87,7 @@ func TestUpdateActivity(t *testing.T) {
 		Description:  "Test activity description - Updated",
 		Type:         "Run",
 		GearID:       "b1234",
-		Tags:         map[string]bool{"WithPet": true},
+		Tags:         &UpdatableActivityTags{WithPet: new(true), Recovery: new(false)},
 	}
 
 	got, err := UpdateActivity(context.Background(), rc, 12345678987654321, update)

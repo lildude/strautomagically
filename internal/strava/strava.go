@@ -48,15 +48,24 @@ type Activity struct {
 }
 
 type UpdatableActivity struct {
-	Commute      bool            `json:"commute,omitempty"`
-	Description  string          `json:"description,omitempty"`
-	GearID       string          `json:"gear_id,omitempty"`
-	HideFromHome bool            `json:"hide_from_home,omitempty"`
-	Name         string          `json:"name,omitempty"`
-	Private      bool            `json:"private,omitempty"`
-	Trainer      bool            `json:"trainer,omitempty"`
-	Type         string          `json:"type,omitempty"`
-	Tags         map[string]bool `json:"tags,omitempty"`
+	Commute      bool                   `json:"commute,omitempty"`
+	Description  string                 `json:"description,omitempty"`
+	GearID       string                 `json:"gear_id,omitempty"`
+	HideFromHome bool                   `json:"hide_from_home,omitempty"`
+	Name         string                 `json:"name,omitempty"`
+	Private      bool                   `json:"private,omitempty"`
+	Trainer      bool                   `json:"trainer,omitempty"`
+	Type         string                 `json:"type,omitempty"`
+	Tags         *UpdatableActivityTags `json:"tags,omitempty"`
+}
+
+// UpdatableActivityTags sets activity tags. True adds a tag, false removes it, and nil leaves it unchanged.
+type UpdatableActivityTags struct {
+	WithPet     *bool `json:"WithPet,omitempty"`
+	Recovery    *bool `json:"Recovery,omitempty"`
+	Competition *bool `json:"Competition,omitempty"`
+	ForACause   *bool `json:"ForACause,omitempty"`
+	Commute     *bool `json:"Commute,omitempty"`
 }
 
 type WebhookPayload struct {
