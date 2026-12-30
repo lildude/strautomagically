@@ -22,6 +22,22 @@ Content-Type: application/json
     }
 }
 
+### Test webhook POST - https://www.strava.com/activities/7366272349
+POST http://localhost:7071/webhook HTTP/1.1
+Content-Type: application/json
+
+{
+    "aspect_type": "create",
+    "event_time": 1516126040,
+    "object_id": 7366272349,
+    "object_type": "activity",
+    "owner_id": 1295848,
+    "subscription_id": 120475,
+    "updates": {
+        "title": "Messy"
+    }
+}
+
 ### Test webhook POST for trainerroad
 POST http://localhost:7071/webhook HTTP/1.1
 Content-Type: application/json
@@ -147,10 +163,3 @@ GET https://api.pirateweather.net/forecast/{{ $dotenv PIRATE_API_KEY }}/{{ $dote
 
 ### Get TrainingPeaks ical
 GET https://www.trainingpeaks.com/ical/{{$dotenv TP_CAL_ID}}.ics HTTP/1.1
-
-### Get TrainerRoad ical
-GET https://api.trainerroad.com/v1/calendar/ics/{{$dotenv TR_CAL_ID}} HTTP/1.1
-
-### Get TrainerRoad activities
-GET https://www.trainerroad.com/app/api/calendar/activities/{{$dotenv TR_USERNAME}}
-    ?startDate=10-25-2023&endDate=10-26-2023 HTTP/1.1

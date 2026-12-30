@@ -18,7 +18,6 @@ import (
 	"text/template"
 
 	"github.com/lildude/strautomagically/internal/cache"
-	"github.com/lildude/strautomagically/internal/calendarevent"
 	"github.com/lildude/strautomagically/internal/client"
 	"github.com/lildude/strautomagically/internal/strava"
 	"github.com/lildude/strautomagically/internal/weather"
@@ -120,8 +119,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
 		wclient := client.NewClient(baseURL, nil)
-		trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-		update, msg = constructUpdate(r.Context(), wclient, activity, trcal)
+		update, msg = constructUpdate(r.Context(), wclient, activity)
 	}
 
 	// Don't update the activity if DEBUG=1
@@ -157,7 +155,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity, trcal *calendarevent.CalendarService) (ua *strava.UpdatableActivity, msg string) {
+func constructUpdate(ctx context.Context, wclient *client.Client, activity *strava.Activity) (ua *strava.UpdatableActivity, msg string) {
 	var update strava.UpdatableActivity
 	var title string
 	msg = "no activity changes"
@@ -171,36 +169,8 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 		return &update, msg
 
 	case "Ride":
-		title = activity.Name
-
-		if strings.HasPrefix(activity.ExternalID, "trainerroad") {
-			update.GearID = trainer
-			update.Trainer = true
-
-			// Get the name from TrainerRoad calendar
-			// We assume we've already done this if the activity name starts with TR
-			if !strings.HasPrefix(activity.Name, "TR: ") {
-				event, err := trcal.GetCalendarEvent(ctx, activity.StartDate)
-				if err != nil {
-					slog.Error("unable to get TrainerRoad calendar event", "error", err)
-				}
-
-				if event != nil && event.Summary != "" {
-					slog.Info("found TrainerRoad calendar event", "summary", event.Summary) //nolint:gosec // G706 noise
-					title = "TR: " + event.Summary
-				} else {
-					slog.Info("no TrainerRoad calendar event found")
-				}
-			}
-		} else {
-			update.GearID = bike
-		}
-
-		if title != activity.Name {
-			update.Name = title
-		}
-
-		msg = "prefixed name of ride with TR and set gear"
+		update.GearID = bike
+		msg = "set gear to bike"
 
 	case "Rowing":
 		// Workouts created in ErgZone will have the name in the first line of the description

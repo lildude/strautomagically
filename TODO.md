@@ -1,8 +1,6 @@
 # TODOs
 
 - [x] refactor to use a more standard layout
-- [ ] if zwift and trainerroad workout close to each other, "merge" them
-      - maybe take the images from Zwift and add it to TR and delete Zwift?
 - [ ] generate verify token rather than using static config
 - [ ] refactor subscription as its a hacky mess
 - [x] add tests for subscription
