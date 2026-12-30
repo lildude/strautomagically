@@ -24,7 +24,6 @@ Write idiomatic Go. Follow [Effective Go](https://go.dev/doc/effective-go) and t
 cmd/strautomagically/main.go    — Entry point, route registration, server setup
 internal/
 ├── cache/                      — Redis cache abstraction (interface + implementation)
-├── calendarevent/              — TrainerRoad ICS calendar fetch & parse
 ├── client/                     — Generic REST API client
 ├── handlers/
 │   ├── auth/                   — OAuth2 flow + webhook subscription management
@@ -67,6 +66,6 @@ Always run `make lint` and `make test` before considering work complete.
 - **Configuration**: All config comes from environment variables. Use `os.Getenv` / `os.LookupEnv`. No config files or Viper.
 - **Templates**: Go `text/template` files live in `templates/`. Resolve the path from the binary's working directory.
 - **Azure Functions**: The binary is a plain HTTP server. Azure routes requests via `host.json` and `*Function/function.json` definitions. Don't import Azure-specific SDKs.
-- **External APIs**: Strava, OpenWeatherMap, and TrainerRoad are the three external integrations. Use the generic `client.Client` for REST calls. API keys go in env vars, never in code.
+- **External APIs**: Strava and OpenWeatherMap are the two external integrations. Use the generic `client.Client` for REST calls. API keys go in env vars, never in code.
 - **Caching**: The `Cache` interface in `internal/cache/` abstracts Redis. Use `SetJSON`/`GetJSON` for structured data. Don't add TTLs unless explicitly needed.
 - **Deduplication**: The last processed activity ID is cached to prevent duplicate webhook processing.

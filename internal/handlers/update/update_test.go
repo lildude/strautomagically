@@ -16,7 +16,6 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/jarcoal/httpmock"
-	"github.com/lildude/strautomagically/internal/calendarevent"
 	"github.com/lildude/strautomagically/internal/client"
 	"github.com/lildude/strautomagically/internal/strava"
 )
@@ -190,14 +189,6 @@ func TestUpdateHandlerActivityUpdateEvent(t *testing.T) {
 	}
 }
 
-type MockClient struct {
-	DoFunc func(req *http.Request) (*http.Response, error)
-}
-
-func (m *MockClient) Do(req *http.Request) (*http.Response, error) {
-	return m.DoFunc(req)
-}
-
 func TestConstructUpdate(t *testing.T) {
 	// Discard logs to avoid polluting test output
 	slog.SetDefault(slog.New(slog.DiscardHandler))
@@ -270,22 +261,6 @@ func TestConstructUpdate(t *testing.T) {
 				HideFromHome: new(true),
 			},
 			"humane_burpees.json",
-		},
-		{
-			"prefix and set title from TrainerRoad calendar for TrainerRoad activities",
-			&strava.UpdatableActivity{
-				Name:    "TR: Capulin",
-				GearID:  "b9880609",
-				Trainer: true,
-			},
-			"trainerroad.json",
-		},
-		{
-			"set gear to bike for non-TrainerRoad ride activities",
-			&strava.UpdatableActivity{
-				GearID: "b10013574",
-			},
-			"trainerroad_outside.json",
 		},
 		{
 			"set gear to trainer for Zwift activities",
@@ -419,28 +394,13 @@ func TestConstructUpdate(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var a strava.Activity
-			var resp []byte
-			// TODO: Hacky AF - replace me
-			if strings.HasPrefix(tc.fixture, "trainerroad") {
-				resp, _ = os.ReadFile("testdata/trainerroad.ics")
-			}
-
-			mockClient := &MockClient{
-				DoFunc: func(*http.Request) (*http.Response, error) {
-					return &http.Response{
-						StatusCode: http.StatusOK,
-						Body:       io.NopCloser(strings.NewReader(string(resp))),
-					}, nil
-				},
-			}
-			trcal := calendarevent.NewCalendarService(mockClient, "test", "test")
 			activity, _ := os.ReadFile("testdata/" + tc.fixture)
 			err := json.Unmarshal(activity, &a)
 			if err != nil {
 				t.Errorf("unexpected error parsing test input: %v", err)
 			}
 
-			got, _ := constructUpdate(context.Background(), rc, &a, trcal)
+			got, _ := constructUpdate(context.Background(), rc, &a)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("expected %+v, got %+v", tc.want, got)
 			}
