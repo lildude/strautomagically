@@ -25,7 +25,10 @@ import (
 	"golang.org/x/oauth2"
 )
 
-const dogWalkTitle = "Emptying & Exercising the 🐶"
+const (
+	dogWalkTitle = "Emptying & Exercising the 🐶"
+	shoes        = "g10043849" // No name, Not running shoes
+)
 
 func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	var webhook strava.WebhookPayload
@@ -160,7 +163,6 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	msg = "no activity changes"
 	const trainer = "b9880609" // Tacx Neo 2T Turbo
 	const bike = "b10013574"   // Dolan Tuono Disc
-	const shoes = "g10043849"  // No name, Not running shoes
 
 	// TODO: Move these to somewhere more configurable
 	switch activity.Type {
@@ -228,7 +230,7 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 				title = "Waterfall of 3k, 2.5k, 2k w/ 5' Active RI Row"
 			case "5:00 row":
 				title = "Warm-up Row"
-				update.HideFromHome = true
+				update.HideFromHome = new(true)
 			}
 		}
 		update.Name = title
@@ -256,14 +258,14 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 			msg = "set dog walking title and made public"
 		} else {
 			// Mute walks and set shoes
-			update.HideFromHome = true
+			update.HideFromHome = new(true)
 			update.GearID = shoes
 			msg = "muted walk"
 		}
 	case "WeightTraining":
 		// Set Humane Burpees Title for WeightLifting activities between 3 & 7 minutes long
 		if activity.ElapsedTime >= 180 && activity.ElapsedTime <= 420 {
-			update.HideFromHome = true
+			update.HideFromHome = new(true)
 			update.Name = "Humane Burpees"
 			msg = "set humane burpees title"
 		}
@@ -301,13 +303,15 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	return &update, msg
 }
 
-// constructPetWalkUpdate sets the dog walk title on walks that have been tagged with a pet after they were created.
+// constructPetWalkUpdate turns walks tagged with a pet after they were created into unmuted dog walks with shoes.
 func constructPetWalkUpdate(activity *strava.Activity) (ua *strava.UpdatableActivity, msg string) {
-	if activity.Type != "Walk" || !slices.Contains(activity.Tags, strava.TagWithPet) || activity.Name == dogWalkTitle {
+	isDogWalk := activity.Name == dogWalkTitle && activity.GearID == shoes && !activity.HideFromHome
+	if activity.Type != "Walk" || !slices.Contains(activity.Tags, strava.TagWithPet) || isDogWalk {
 		return &strava.UpdatableActivity{}, "no activity changes"
 	}
 
-	return &strava.UpdatableActivity{Name: dogWalkTitle}, "set dog walking title for walk tagged with pet"
+	return &strava.UpdatableActivity{Name: dogWalkTitle, GearID: shoes, HideFromHome: new(false)},
+		"set dog walking title, shoes and unmuted walk tagged with pet"
 }
 
 // sanitizeForLog removes newline characters from a string to prevent log injection (CWE-117).

@@ -132,13 +132,15 @@ func TestUpdateHandlerActivityUpdateEvent(t *testing.T) {
 		wantPUTs []string
 	}{
 		{
-			"sets title on walk tagged with pet",
-			strava.Activity{ID: 456, Type: "Walk", Name: "Afternoon Walk", Tags: []string{strava.TagWithPet}},
-			[]string{`{"name":"Emptying & Exercising the 🐶"}`},
+			"sets title, shoes and unmutes walk tagged with pet",
+			strava.Activity{ID: 456, Type: "Walk", Name: "Afternoon Walk", HideFromHome: true, Tags: []string{strava.TagWithPet}},
+			[]string{`{"gear_id":"g10043849","hide_from_home":false,"name":"Emptying & Exercising the 🐶"}`},
 		},
 		{
-			"does nothing for walk already titled",
-			strava.Activity{ID: 456, Type: "Walk", Name: "Emptying & Exercising the 🐶", Tags: []string{strava.TagWithPet}},
+			"does nothing for walk already a dog walk",
+			strava.Activity{
+				ID: 456, Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", Tags: []string{strava.TagWithPet},
+			},
 			nil,
 		},
 	}
@@ -248,7 +250,7 @@ func TestConstructUpdate(t *testing.T) {
 		{
 			"set gear and mute afternoon walks",
 			&strava.UpdatableActivity{
-				HideFromHome: true,
+				HideFromHome: new(true),
 				GearID:       "g10043849",
 			},
 			"walk_afternoon.json",
@@ -256,7 +258,7 @@ func TestConstructUpdate(t *testing.T) {
 		{
 			"set gear and mute short early morning walks",
 			&strava.UpdatableActivity{
-				HideFromHome: true,
+				HideFromHome: new(true),
 				GearID:       "g10043849",
 			},
 			"walk_early_short.json",
@@ -265,7 +267,7 @@ func TestConstructUpdate(t *testing.T) {
 			"set humane burpees title and mute",
 			&strava.UpdatableActivity{
 				Name:         "Humane Burpees",
-				HideFromHome: true,
+				HideFromHome: new(true),
 			},
 			"humane_burpees.json",
 		},
@@ -374,7 +376,7 @@ func TestConstructUpdate(t *testing.T) {
 			"set rowing title: warmup",
 			&strava.UpdatableActivity{
 				Name:         "Warm-up Row",
-				HideFromHome: true,
+				HideFromHome: new(true),
 			},
 			"row_warmup.json",
 		},
@@ -382,7 +384,7 @@ func TestConstructUpdate(t *testing.T) {
 			"add weather to pop'd description",
 			&strava.UpdatableActivity{
 				Name:         "Warm-up Row",
-				HideFromHome: true,
+				HideFromHome: new(true),
 				Description:  "Test activity description\n\nThe Pain Cave: ☀️ Clear Sky | 🌡 19-19°C | 👌 16°C | 💦 64-64% | AQI 💚\n",
 			},
 			"row_add_weather.json",
@@ -453,13 +455,23 @@ func TestConstructPetWalkUpdate(t *testing.T) {
 		want     *strava.UpdatableActivity
 	}{
 		{
-			"set dog walking title on walk tagged with pet",
-			strava.Activity{Type: "Walk", Name: "Afternoon Walk", Tags: []string{strava.TagWithPet}},
-			&strava.UpdatableActivity{Name: "Emptying & Exercising the 🐶"},
+			"set dog walking title, shoes and unmute walk tagged with pet",
+			strava.Activity{Type: "Walk", Name: "Afternoon Walk", HideFromHome: true, Tags: []string{strava.TagWithPet}},
+			&strava.UpdatableActivity{Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: new(false)},
 		},
 		{
-			"no change to walk already titled",
-			strava.Activity{Type: "Walk", Name: "Emptying & Exercising the 🐶", Tags: []string{strava.TagWithPet}},
+			"unmute muted walk already titled with shoes",
+			strava.Activity{
+				Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: true,
+				Tags: []string{strava.TagWithPet},
+			},
+			&strava.UpdatableActivity{Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: new(false)},
+		},
+		{
+			"no change to walk already a dog walk",
+			strava.Activity{
+				Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", Tags: []string{strava.TagWithPet},
+			},
 			&strava.UpdatableActivity{},
 		},
 		{

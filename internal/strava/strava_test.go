@@ -83,7 +83,7 @@ func TestUpdateActivity(t *testing.T) {
 	update := &UpdatableActivity{
 		Name:         "Test Activity - Updated",
 		Trainer:      true,
-		HideFromHome: true,
+		HideFromHome: new(true),
 		Description:  "Test activity description - Updated",
 		Type:         "Run",
 		GearID:       "b1234",
