@@ -59,6 +59,21 @@ func TestUpdateActivity(t *testing.T) {
 
 	resp, _ := os.ReadFile("testdata/updated_activity.json")
 	mux.HandleFunc("/api/v3/activities/", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode activity update: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var tags map[string]bool
+		if err := json.Unmarshal(body["tags"], &tags); err != nil {
+			t.Errorf("decode activity update tags: %v", err)
+		} else if want := map[string]bool{"WithPet": true}; !reflect.DeepEqual(tags, want) {
+			t.Errorf("activity update tags = %v, want %v", tags, want)
+		}
+		if _, ok := body["with_pet"]; ok {
+			t.Error("activity update contains unsupported top-level with_pet field")
+		}
 		fmt.Fprintln(w, string(resp))
 	})
 
@@ -67,12 +82,12 @@ func TestUpdateActivity(t *testing.T) {
 
 	update := &UpdatableActivity{
 		Name:         "Test Activity - Updated",
-		Commute:      true,
 		Trainer:      true,
 		HideFromHome: true,
 		Description:  "Test activity description - Updated",
 		Type:         "Run",
 		GearID:       "b1234",
+		Tags:         map[string]bool{"WithPet": true},
 	}
 
 	got, err := UpdateActivity(context.Background(), rc, 12345678987654321, update)

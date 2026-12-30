@@ -48,15 +48,15 @@ type Activity struct {
 }
 
 type UpdatableActivity struct {
-	Commute      bool   `json:"commute,omitempty"`
-	Description  string `json:"description,omitempty"`
-	GearID       string `json:"gear_id,omitempty"`
-	HideFromHome bool   `json:"hide_from_home,omitempty"`
-	Name         string `json:"name,omitempty"`
-	Private      bool   `json:"private,omitempty"`
-	Trainer      bool   `json:"trainer,omitempty"`
-	Type         string `json:"type,omitempty"`
-	WithPet      bool   `json:"with_pet,omitempty"`
+	Commute      bool            `json:"commute,omitempty"`
+	Description  string          `json:"description,omitempty"`
+	GearID       string          `json:"gear_id,omitempty"`
+	HideFromHome bool            `json:"hide_from_home,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	Private      bool            `json:"private,omitempty"`
+	Trainer      bool            `json:"trainer,omitempty"`
+	Type         string          `json:"type,omitempty"`
+	Tags         map[string]bool `json:"tags,omitempty"`
 }
 
 type WebhookPayload struct {
