@@ -42,6 +42,7 @@ type Activity struct {
 	StartDate      time.Time `json:"start_date"`
 	StartDateLocal time.Time `json:"start_date_local"`
 	StartLatlng    []float64 `json:"start_latlng"`
+	Tags           []string  `json:"tags"`
 	Trainer        bool      `json:"trainer"`
 	Type           string    `json:"type"`
 	WorkoutType    int       `json:"workout_type"`
@@ -67,6 +68,9 @@ type UpdatableActivityTags struct {
 	ForACause   *bool `json:"ForACause,omitempty"`
 	Commute     *bool `json:"Commute,omitempty"`
 }
+
+// TagWithPet is the Strava activity tag for activities done with a pet.
+const TagWithPet = "WithPet"
 
 type WebhookPayload struct {
 	AspectType     string  `json:"aspect_type"`

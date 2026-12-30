@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -23,6 +24,8 @@ import (
 	"github.com/lildude/strautomagically/internal/weather"
 	"golang.org/x/oauth2"
 )
+
+const dogWalkTitle = "Emptying & Exercising the 🐶"
 
 func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	var webhook strava.WebhookPayload
@@ -38,10 +41,11 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// We only react to new activities for now
-	if webhook.AspectType != "create" {
+	// We only react to new activities, and to activity updates that may need the dog walk title
+	isUpdate := webhook.AspectType == "update" && webhook.ObjectType == "activity"
+	if webhook.AspectType != "create" && !isUpdate {
 		w.WriteHeader(http.StatusOK)
-		slog.Info("ignoring non-create webhook")
+		slog.Info("ignoring webhook", "aspect_type", webhook.AspectType, "object_type", webhook.ObjectType) //nolint:gosec // G706 noise
 		return
 	}
 
@@ -61,7 +65,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	s, _ := aid.(string)
 	aidInt, _ := strconv.ParseInt(s, 10, 64)
 
-	if os.Getenv("ENV") != "dev" && aidInt == webhook.ObjectID {
+	if os.Getenv("ENV") != "dev" && !isUpdate && aidInt == webhook.ObjectID {
 		w.WriteHeader(http.StatusOK)
 		slog.Info("ignoring repeat event")
 		return
@@ -106,10 +110,16 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("activity received", "name", activity.Name, "id", activity.ID)
 
-	baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
-	wclient := client.NewClient(baseURL, nil)
-	trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-	update, msg := constructUpdate(r.Context(), wclient, activity, trcal)
+	var update *strava.UpdatableActivity
+	var msg string
+	if isUpdate {
+		update, msg = constructPetWalkUpdate(activity)
+	} else {
+		baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
+		wclient := client.NewClient(baseURL, nil)
+		trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
+		update, msg = constructUpdate(r.Context(), wclient, activity, trcal)
+	}
 
 	// Don't update the activity if DEBUG=1
 	if os.Getenv("DEBUG") == "1" {
@@ -118,7 +128,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !reflect.DeepEqual(update, strava.UpdatableActivity{}) {
+	if !reflect.DeepEqual(*update, strava.UpdatableActivity{}) {
 		var updated *strava.Activity
 		updated, err = strava.UpdateActivity(r.Context(), sc, webhook.ObjectID, update)
 		if err != nil {
@@ -128,8 +138,10 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		slog.Info("activity updated", "name", updated.Name, "id", updated.ID, "msg", msg) //nolint:gosec // G706 noise
+	}
 
-		// Cache activity ID if we've succeeded
+	// Cache the ID of the last created activity we've processed so repeat create events are ignored
+	if !isUpdate {
 		err = rcache.Set(r.Context(), "strava_activity", webhook.ObjectID)
 		if err != nil {
 			slog.Error("unable to cache activity id", "error", err)
@@ -234,10 +246,10 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 		update.Trainer = true
 		msg = "set gear to trainer"
 	case "Walk":
-		// Check if it's an early morning dog walk (before 9am and at least 20 minutes)
-		hour := activity.StartDateLocal.Hour()
-		if hour < 9 && activity.ElapsedTime >= 1200 {
-			update.Name = "Emptying & Exercising the 🐶"
+		// Dog walks are early morning walks of at least 20 minutes, or any walk tagged with a pet
+		earlyLongWalk := activity.StartDateLocal.Hour() < 9 && activity.ElapsedTime >= 1200
+		if earlyLongWalk || slices.Contains(activity.Tags, strava.TagWithPet) {
+			update.Name = dogWalkTitle
 			update.Private = false
 			update.GearID = shoes
 			update.Tags = &strava.UpdatableActivityTags{WithPet: new(true)}
@@ -287,6 +299,15 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	}
 
 	return &update, msg
+}
+
+// constructPetWalkUpdate sets the dog walk title on walks that have been tagged with a pet after they were created.
+func constructPetWalkUpdate(activity *strava.Activity) (ua *strava.UpdatableActivity, msg string) {
+	if activity.Type != "Walk" || !slices.Contains(activity.Tags, strava.TagWithPet) || activity.Name == dogWalkTitle {
+		return &strava.UpdatableActivity{}, "no activity changes"
+	}
+
+	return &strava.UpdatableActivity{Name: dogWalkTitle}, "set dog walking title for walk tagged with pet"
 }
 
 // sanitizeForLog removes newline characters from a string to prevent log injection (CWE-117).
