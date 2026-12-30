@@ -219,7 +219,7 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 		msg = "set gear to trainer"
 	case "Walk":
 		// Dog walks are early morning walks of at least 20 minutes, or any walk tagged with a pet
-		earlyLongWalk := activity.StartDateLocal.Hour() < 9 && activity.ElapsedTime >= 1200
+		earlyLongWalk := activity.StartDateLocal.Hour() < 10 && activity.ElapsedTime >= 1200
 		if earlyLongWalk || slices.Contains(activity.Tags, strava.TagWithPet) {
 			update.Name = dogWalkTitle
 			update.Private = false
