@@ -123,6 +123,73 @@ func TestUpdateHandler(t *testing.T) {
 	}
 }
 
+func TestUpdateHandlerActivityUpdateEvent(t *testing.T) {
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+
+	tests := []struct {
+		name     string
+		activity strava.Activity
+		wantPUTs []string
+	}{
+		{
+			"sets title, shoes and unmutes walk tagged with pet",
+			strava.Activity{ID: 456, Type: "Walk", Name: "Afternoon Walk", HideFromHome: true, Tags: []string{strava.TagWithPet}},
+			[]string{`{"gear_id":"g10043849","hide_from_home":false,"name":"Emptying & Exercising the 🐶"}`},
+		},
+		{
+			"does nothing for walk already a dog walk",
+			strava.Activity{
+				ID: 456, Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", Tags: []string{strava.TagWithPet},
+			},
+			nil,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			httpmock.Activate()
+			defer httpmock.DeactivateAndReset()
+
+			ot, _ := os.ReadFile("testdata/oauth_token.json")
+			httpmock.RegisterResponder("POST", "https://www.strava.com/oauth/token",
+				httpmock.NewBytesResponder(200, ot))
+
+			activity, err := json.Marshal(tc.activity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			httpmock.RegisterResponder("GET", "https://www.strava.com/api/v3/activities/456",
+				httpmock.NewBytesResponder(200, activity))
+
+			var puts []string
+			httpmock.RegisterResponder("PUT", "https://www.strava.com/api/v3/activities/456",
+				func(req *http.Request) (*http.Response, error) {
+					body, _ := io.ReadAll(req.Body)
+					puts = append(puts, strings.TrimSpace(string(body)))
+					return httpmock.NewBytesResponse(200, activity), nil
+				})
+
+			r := miniredis.RunT(t)
+			t.Setenv("REDIS_URL", "redis://"+r.Addr())
+			r.Set("strava_auth_token", string(ot))
+			// The cached activity matches to prove update events bypass create-event dedupe
+			r.Set("strava_activity", "456")
+
+			body := `{"aspect_type": "update", "object_type": "activity", "object_id": 456, "updates": {"title": "x"}}`
+			req := httptest.NewRequest(http.MethodPost, "/webhook", strings.NewReader(body))
+			rr := httptest.NewRecorder()
+			UpdateHandler(rr, req)
+
+			if rr.Code != http.StatusOK {
+				t.Errorf("got status %d, want %d", rr.Code, http.StatusOK)
+			}
+			if !reflect.DeepEqual(puts, tc.wantPUTs) {
+				t.Errorf("got PUT bodies %q, want %q", puts, tc.wantPUTs)
+			}
+		})
+	}
+}
+
 type MockClient struct {
 	DoFunc func(req *http.Request) (*http.Response, error)
 }
@@ -172,9 +239,18 @@ func TestConstructUpdate(t *testing.T) {
 			"walk_early_morning_long.json",
 		},
 		{
+			"set dog walking title for walks tagged with pet",
+			&strava.UpdatableActivity{
+				Name:   "Emptying & Exercising the 🐶",
+				GearID: "g10043849",
+				Tags:   &strava.UpdatableActivityTags{WithPet: new(true)},
+			},
+			"walk_afternoon_with_pet.json",
+		},
+		{
 			"set gear and mute afternoon walks",
 			&strava.UpdatableActivity{
-				HideFromHome: true,
+				HideFromHome: new(true),
 				GearID:       "g10043849",
 			},
 			"walk_afternoon.json",
@@ -182,7 +258,7 @@ func TestConstructUpdate(t *testing.T) {
 		{
 			"set gear and mute short early morning walks",
 			&strava.UpdatableActivity{
-				HideFromHome: true,
+				HideFromHome: new(true),
 				GearID:       "g10043849",
 			},
 			"walk_early_short.json",
@@ -191,7 +267,7 @@ func TestConstructUpdate(t *testing.T) {
 			"set humane burpees title and mute",
 			&strava.UpdatableActivity{
 				Name:         "Humane Burpees",
-				HideFromHome: true,
+				HideFromHome: new(true),
 			},
 			"humane_burpees.json",
 		},
@@ -300,7 +376,7 @@ func TestConstructUpdate(t *testing.T) {
 			"set rowing title: warmup",
 			&strava.UpdatableActivity{
 				Name:         "Warm-up Row",
-				HideFromHome: true,
+				HideFromHome: new(true),
 			},
 			"row_warmup.json",
 		},
@@ -308,7 +384,7 @@ func TestConstructUpdate(t *testing.T) {
 			"add weather to pop'd description",
 			&strava.UpdatableActivity{
 				Name:         "Warm-up Row",
-				HideFromHome: true,
+				HideFromHome: new(true),
 				Description:  "Test activity description\n\nThe Pain Cave: ☀️ Clear Sky | 🌡 19-19°C | 👌 16°C | 💦 64-64% | AQI 💚\n",
 			},
 			"row_add_weather.json",
@@ -365,6 +441,54 @@ func TestConstructUpdate(t *testing.T) {
 			}
 
 			got, _ := constructUpdate(context.Background(), rc, &a, trcal)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("expected %+v, got %+v", tc.want, got)
+			}
+		})
+	}
+}
+
+func TestConstructPetWalkUpdate(t *testing.T) {
+	tests := []struct {
+		name     string
+		activity strava.Activity
+		want     *strava.UpdatableActivity
+	}{
+		{
+			"set dog walking title, shoes and unmute walk tagged with pet",
+			strava.Activity{Type: "Walk", Name: "Afternoon Walk", HideFromHome: true, Tags: []string{strava.TagWithPet}},
+			&strava.UpdatableActivity{Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: new(false)},
+		},
+		{
+			"unmute muted walk already titled with shoes",
+			strava.Activity{
+				Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: true,
+				Tags: []string{strava.TagWithPet},
+			},
+			&strava.UpdatableActivity{Name: "Emptying & Exercising the 🐶", GearID: "g10043849", HideFromHome: new(false)},
+		},
+		{
+			"no change to walk already a dog walk",
+			strava.Activity{
+				Type: "Walk", Name: "Emptying & Exercising the 🐶", GearID: "g10043849", Tags: []string{strava.TagWithPet},
+			},
+			&strava.UpdatableActivity{},
+		},
+		{
+			"no change to walk not tagged with pet",
+			strava.Activity{Type: "Walk", Name: "Afternoon Walk"},
+			&strava.UpdatableActivity{},
+		},
+		{
+			"no change to non-walk tagged with pet",
+			strava.Activity{Type: "Run", Name: "Afternoon Run", Tags: []string{strava.TagWithPet}},
+			&strava.UpdatableActivity{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := constructPetWalkUpdate(&tc.activity)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("expected %+v, got %+v", tc.want, got)
 			}

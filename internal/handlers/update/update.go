@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -22,6 +23,11 @@ import (
 	"github.com/lildude/strautomagically/internal/strava"
 	"github.com/lildude/strautomagically/internal/weather"
 	"golang.org/x/oauth2"
+)
+
+const (
+	dogWalkTitle = "Emptying & Exercising the 🐶"
+	shoes        = "g10043849" // No name, Not running shoes
 )
 
 func UpdateHandler(w http.ResponseWriter, r *http.Request) {
@@ -38,10 +44,11 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// We only react to new activities for now
-	if webhook.AspectType != "create" {
+	// We only react to new activities, and to activity updates that may need the dog walk title
+	isUpdate := webhook.AspectType == "update" && webhook.ObjectType == "activity"
+	if webhook.AspectType != "create" && !isUpdate {
 		w.WriteHeader(http.StatusOK)
-		slog.Info("ignoring non-create webhook")
+		slog.Info("ignoring webhook", "aspect_type", webhook.AspectType, "object_type", webhook.ObjectType) //nolint:gosec // G706 noise
 		return
 	}
 
@@ -61,7 +68,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 	s, _ := aid.(string)
 	aidInt, _ := strconv.ParseInt(s, 10, 64)
 
-	if os.Getenv("ENV") != "dev" && aidInt == webhook.ObjectID {
+	if os.Getenv("ENV") != "dev" && !isUpdate && aidInt == webhook.ObjectID {
 		w.WriteHeader(http.StatusOK)
 		slog.Info("ignoring repeat event")
 		return
@@ -106,10 +113,16 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 
 	slog.Info("activity received", "name", activity.Name, "id", activity.ID)
 
-	baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
-	wclient := client.NewClient(baseURL, nil)
-	trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
-	update, msg := constructUpdate(r.Context(), wclient, activity, trcal)
+	var update *strava.UpdatableActivity
+	var msg string
+	if isUpdate {
+		update, msg = constructPetWalkUpdate(activity)
+	} else {
+		baseURL := &url.URL{Scheme: "https", Host: "api.openweathermap.org", Path: "/data/3.0/onecall"}
+		wclient := client.NewClient(baseURL, nil)
+		trcal := calendarevent.NewCalendarService(http.DefaultClient, "https://api.trainerroad.com/v1/calendar/ics", os.Getenv("TRAINERROAD_CAL_ID"))
+		update, msg = constructUpdate(r.Context(), wclient, activity, trcal)
+	}
 
 	// Don't update the activity if DEBUG=1
 	if os.Getenv("DEBUG") == "1" {
@@ -118,7 +131,7 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !reflect.DeepEqual(update, strava.UpdatableActivity{}) {
+	if !reflect.DeepEqual(*update, strava.UpdatableActivity{}) {
 		var updated *strava.Activity
 		updated, err = strava.UpdateActivity(r.Context(), sc, webhook.ObjectID, update)
 		if err != nil {
@@ -128,8 +141,10 @@ func UpdateHandler(w http.ResponseWriter, r *http.Request) {
 		}
 
 		slog.Info("activity updated", "name", updated.Name, "id", updated.ID, "msg", msg) //nolint:gosec // G706 noise
+	}
 
-		// Cache activity ID if we've succeeded
+	// Cache the ID of the last created activity we've processed so repeat create events are ignored
+	if !isUpdate {
 		err = rcache.Set(r.Context(), "strava_activity", webhook.ObjectID)
 		if err != nil {
 			slog.Error("unable to cache activity id", "error", err)
@@ -148,7 +163,6 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	msg = "no activity changes"
 	const trainer = "b9880609" // Tacx Neo 2T Turbo
 	const bike = "b10013574"   // Dolan Tuono Disc
-	const shoes = "g10043849"  // No name, Not running shoes
 
 	// TODO: Move these to somewhere more configurable
 	switch activity.Type {
@@ -216,7 +230,7 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 				title = "Waterfall of 3k, 2.5k, 2k w/ 5' Active RI Row"
 			case "5:00 row":
 				title = "Warm-up Row"
-				update.HideFromHome = true
+				update.HideFromHome = new(true)
 			}
 		}
 		update.Name = title
@@ -234,24 +248,24 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 		update.Trainer = true
 		msg = "set gear to trainer"
 	case "Walk":
-		// Check if it's an early morning dog walk (before 9am and at least 20 minutes)
-		hour := activity.StartDateLocal.Hour()
-		if hour < 9 && activity.ElapsedTime >= 1200 {
-			update.Name = "Emptying & Exercising the 🐶"
+		// Dog walks are early morning walks of at least 20 minutes, or any walk tagged with a pet
+		earlyLongWalk := activity.StartDateLocal.Hour() < 9 && activity.ElapsedTime >= 1200
+		if earlyLongWalk || slices.Contains(activity.Tags, strava.TagWithPet) {
+			update.Name = dogWalkTitle
 			update.Private = false
 			update.GearID = shoes
 			update.Tags = &strava.UpdatableActivityTags{WithPet: new(true)}
 			msg = "set dog walking title and made public"
 		} else {
 			// Mute walks and set shoes
-			update.HideFromHome = true
+			update.HideFromHome = new(true)
 			update.GearID = shoes
 			msg = "muted walk"
 		}
 	case "WeightTraining":
 		// Set Humane Burpees Title for WeightLifting activities between 3 & 7 minutes long
 		if activity.ElapsedTime >= 180 && activity.ElapsedTime <= 420 {
-			update.HideFromHome = true
+			update.HideFromHome = new(true)
 			update.Name = "Humane Burpees"
 			msg = "set humane burpees title"
 		}
@@ -287,6 +301,17 @@ func constructUpdate(ctx context.Context, wclient *client.Client, activity *stra
 	}
 
 	return &update, msg
+}
+
+// constructPetWalkUpdate turns walks tagged with a pet after they were created into unmuted dog walks with shoes.
+func constructPetWalkUpdate(activity *strava.Activity) (ua *strava.UpdatableActivity, msg string) {
+	isDogWalk := activity.Name == dogWalkTitle && activity.GearID == shoes && !activity.HideFromHome
+	if activity.Type != "Walk" || !slices.Contains(activity.Tags, strava.TagWithPet) || isDogWalk {
+		return &strava.UpdatableActivity{}, "no activity changes"
+	}
+
+	return &strava.UpdatableActivity{Name: dogWalkTitle, GearID: shoes, HideFromHome: new(false)},
+		"set dog walking title, shoes and unmuted walk tagged with pet"
 }
 
 // sanitizeForLog removes newline characters from a string to prevent log injection (CWE-117).
